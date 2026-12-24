@@ -5,9 +5,12 @@ const rateLimit = require('express-rate-limit');
 const nodemailer = require('nodemailer');
 const { pool } = require('../db');
 const { HttpError, asyncRoute, requireAuth } = require('../middleware');
+const { effectiveRole } = require('../domain/platform-owner');
 const { isValidEmail, normalizeEmail, requiredText, validatePassword } = require('../validation');
 
 const router = Router();
+const SESSION_MAX_AGE = 8 * 60 * 60 * 1000;
+const REMEMBERED_SESSION_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 const loginRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -41,8 +44,8 @@ function cleanUser(row) {
     email: row.email,
     role: row.role,
     status: row.status,
-    schoolId: row.schoolId || row.school_id,
-    schoolName: row.schoolName || row.school_name
+    schoolId: row.schoolId  row.school_id,
+    schoolName: row.schoolName  row.school_name
   };
 }
 
@@ -59,17 +62,16 @@ function saveSession(req) {
 }
 
 function passwordResetUrl(token) {
-  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
+  const baseUrl = process.env.APP_URL  `http://localhost:${process.env.PORT  3000}`;
   const link = new URL('/auth/set-new-password.html', baseUrl);
   link.searchParams.set('token', token);
   return link.href;
 }
-
 function resetMailer() {
-  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) return null;
+  if (!process.env.SMTP_HOST  !process.env.SMTP_USER  !process.env.SMTP_PASSWORD) return null;
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
+    port: Number(process.env.SMTP_PORT  587),
     secure: process.env.SMTP_SECURE === 'true',
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD }
   });
@@ -121,8 +123,8 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
-  const schoolId = String(req.body.schoolId || '');
-  if (!schoolId || schoolId.length > 36) throw new HttpError(400, 'Choose a school.');
+  const schoolId = String(req.body.schoolId  '');
+  if (!schoolId  schoolId.length > 36) throw new HttpError(400, 'Choose a school.');
   const [rows] = await pool.execute(
     `SELECT m.role, s.id AS schoolId, s.name AS schoolName
        FROM school_memberships m
@@ -138,11 +140,17 @@ router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
   );
   req.session.account.schoolId = rows[0].schoolId;
   await saveSession(req);
-  res.json({ user: cleanUser({ ...users[0], ...rows[0] }) });
+  res.json({
+    user: cleanUser({
+      ...users[0],
+      ...rows[0],
+      role: effectiveRole(rows[0].role, req.authenticatedUser.role === 'platform_admin')
+    })
+  });
 }));
 
 router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
-  const name = String(req.body.name || '').trim();
+  const name = String(req.body.name  '').trim();
   const email = normalizeEmail(req.body.email);
   const nameError = requiredText(name, 'Name', 120);
   if (nameError) throw new HttpError(400, nameError);
@@ -166,16 +174,16 @@ router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
 router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
   const email = normalizeEmail(req.body.email);
   const password = req.body.password;
-  if (!isValidEmail(email) || typeof password !== 'string' || password.length > 200) {
+  if (!isValidEmail(email)  typeof password !== 'string'  password.length > 200) {
     throw new HttpError(400, 'Enter a valid email address and password.');
   }
 
   const [rows] = await pool.execute(
-    'SELECT id, name, email, password_hash, status FROM users WHERE email = ? LIMIT 1',
+    'SELECT id, name, email, password_hash, status, session_version FROM users WHERE email = ? LIMIT 1',
     [email]
   );
   const user = rows[0];
-  if (!user || user.status !== 'active' || !user.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
+  if (!user  user.status !== 'active'  !user.password_hash  !(await bcrypt.compare(password, user.password_hash))) {
     throw new HttpError(401, 'Incorrect email or password.');
   }
 
@@ -187,35 +195,63 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
       ORDER BY m.created_at, s.name`,
     [user.id]
   );
-  if (!memberships.length) throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
-  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId || '')) || memberships[0];
+  const [platformAdmins] = await pool.execute(
+    'SELECT 1 FROM platform_admins WHERE user_id = ? LIMIT 1',
+    [user.id]
+  );
+  const isPlatformAdmin = platformAdmins.length > 0;
+  if (!memberships.length && !isPlatformAdmin) {
+    throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
+  }
+  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId  ''))  memberships[0];
   if (req.body.schoolId && !memberships.some((membership) => membership.schoolId === String(req.body.schoolId))) {
     throw new HttpError(403, 'You do not belong to this school.');
   }
-  user.role = selectedSchool.role;
-  user.schoolId = selectedSchool.schoolId;
-  user.schoolName = selectedSchool.schoolName;
+  user.role = isPlatformAdmin ? 'platform_admin' : selectedSchool.role;
+  user.schoolId = selectedSchool?.schoolId  null;
+  user.schoolName = selectedSchool?.schoolName  null;
 
   await regenerateSession(req);
-  req.session.account = { id: user.id, schoolId: selectedSchool.schoolId };
+  req.session.cookie.maxAge = req.body.rememberMe === true
+    ? REMEMBERED_SESSION_MAX_AGE
+    : SESSION_MAX_AGE;
+  req.session.account = {
+    id: user.id,
+    schoolId: selectedSchool?.schoolId  null,
+    sessionVersion: Number(user.session_version  0)
+  };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
-  res.json({ user: cleanUser(user), schools: memberships, csrfToken: req.session.csrfToken });
+  res.json({
+    user: cleanUser(user),
+    schools: memberships,
+    isPlatformAdmin,
+    csrfToken: req.session.csrfToken
+  });
 }));
 
 router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   const [rows] = await pool.execute(
-    'SELECT password_hash FROM users WHERE id = ? AND status = ? LIMIT 1',
+    'SELECT password_hash, session_version FROM users WHERE id = ? AND status = ? LIMIT 1',
     [req.session.account.id, 'active']
   );
-  if (!rows.length || !rows[0].password_hash || !(await bcrypt.compare(String(req.body.currentPassword || ''), rows[0].password_hash))) {
+  if (!rows.length  !rows[0].password_hash  !(await bcrypt.compare(String(req.body.currentPassword  ''), rows[0].password_hash))) {
     throw new HttpError(400, 'Your current password is incorrect.');
   }
   const passwordError = validatePassword(req.body.newPassword);
   if (passwordError) throw new HttpError(400, passwordError);
   if (req.body.currentPassword === req.body.newPassword) throw new HttpError(400, 'Choose a password different from your current one.');
   const passwordHash = await bcrypt.hash(req.body.newPassword, 12);
-  await pool.execute('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, req.session.account.id]);
+  await pool.execute(
+    'UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?',
+    [passwordHash, req.session.account.id]
+  );
+  const [updatedUsers] = await pool.execute(
+    'SELECT session_version FROM users WHERE id = ? LIMIT 1',
+    [req.session.account.id]
+  );
+  req.session.account.sessionVersion = Number(updatedUsers[0].session_version);
+  await saveSession(req);
   res.json({ ok: true });
 }));
 
@@ -226,12 +262,11 @@ router.post('/logout', requireAuth, asyncRoute(async (req, res) => {
   res.clearCookie('safequiz.sid');
   res.json({ ok: true });
 }));
-
 router.post('/setup-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token || '');
+  const token = String(req.body.token  '');
   const password = req.body.password;
   const passwordError = validatePassword(password);
-  if (!token || token.length > 200) throw new HttpError(400, 'A valid setup token is required.');
+  if (!token  token.length > 200) throw new HttpError(400, 'A valid setup token is required.');
   if (passwordError) throw new HttpError(400, passwordError);
 
   const connection = await pool.getConnection();
@@ -246,13 +281,13 @@ router.post('/setup-password', asyncRoute(async (req, res) => {
       [hashToken(token)]
     );
     const invitation = tokens[0];
-    if (!invitation || !['student', 'teacher'].includes(invitation.role) || invitation.status === 'inactive') {
+    if (!invitation  !['student', 'teacher', 'admin'].includes(invitation.role)  invitation.status === 'inactive') {
       throw new HttpError(400, 'This setup link is invalid, expired, or already used.');
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
     await connection.execute(
-      'UPDATE users SET password_hash = ?, status = ? WHERE id = ?',
+      'UPDATE users SET password_hash = ?, status = ?, session_version = session_version + 1 WHERE id = ?',
       [passwordHash, 'active', invitation.user_id]
     );
     await connection.execute(
@@ -280,7 +315,6 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
   if (process.env.NODE_ENV === 'production' && !mailer) {
     throw new HttpError(503, 'Password reset email is not configured. Contact your administrator.');
   }
-
   const [users] = await pool.execute(
     'SELECT id, email FROM users WHERE email = ? AND status = ? LIMIT 1',
     [email, 'active']
@@ -301,7 +335,7 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
     if (mailer) {
       try {
         await mailer.sendMail({
-          from: process.env.SMTP_FROM || process.env.SMTP_USER,
+          from: process.env.SMTP_FROM  process.env.SMTP_USER,
           to: user.email,
           subject: 'Reset your SafeQuiz password',
           text: `Use this one-time link within one hour to reset your password: ${url}`
@@ -321,9 +355,9 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
 }));
 
 router.post('/reset-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token || '');
+  const token = String(req.body.token  '');
   const passwordError = validatePassword(req.body.password);
-  if (!token || token.length > 200) throw new HttpError(400, 'A valid password reset token is required.');
+  if (!token  token.length > 200) throw new HttpError(400, 'A valid password reset token is required.');
   if (passwordError) throw new HttpError(400, passwordError);
 
   const connection = await pool.getConnection();
@@ -339,7 +373,10 @@ router.post('/reset-password', asyncRoute(async (req, res) => {
     );
     if (!rows.length) throw new HttpError(400, 'This password reset link is invalid, expired, or already used.');
     const passwordHash = await bcrypt.hash(req.body.password, 12);
-    await connection.execute('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, rows[0].user_id]);
+    await connection.execute(
+      'UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?',
+      [passwordHash, rows[0].user_id]
+    );
     await connection.execute('UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL', [rows[0].user_id]);
     await connection.execute('UPDATE account_setup_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL', [rows[0].user_id]);
     await connection.commit();
@@ -353,17 +390,16 @@ router.post('/reset-password', asyncRoute(async (req, res) => {
 }));
 
 router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
-  const name = String(req.body.name || '').trim();
+  const name = String(req.body.name  '').trim();
   const email = normalizeEmail(req.body.email);
   const password = req.body.password;
-  const invitationCode = String(req.body.invitationCode || '').trim().toUpperCase();
+  const invitationCode = String(req.body.invitationCode  '').trim().toUpperCase();
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);
   if (nameError) throw new HttpError(400, nameError);
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
   if (passwordError) throw new HttpError(400, passwordError);
-  if (!invitationCode || invitationCode.length > 80) throw new HttpError(400, 'Enter a valid class invitation code.');
-
+  if (!invitationCode  invitationCode.length > 80) throw new HttpError(400, 'Enter a valid class invitation code.');
   const connection = await pool.getConnection();
   let userId;
   let schoolId;
@@ -374,6 +410,7 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
          FROM class_invitation_codes codes
          JOIN classes ON classes.id = codes.class_id
         WHERE code_hash = ? AND revoked_at IS NULL
+          AND classes.status = 'active'
           AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())
           AND (max_uses IS NULL OR uses < max_uses)
         FOR UPDATE`,
@@ -410,7 +447,7 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
   }
 
   await regenerateSession(req);
-  req.session.account = { id: userId, schoolId };
+  req.session.account = { id: userId, schoolId, sessionVersion: 0 };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
   res.status(201).json({
@@ -418,21 +455,20 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
     csrfToken: req.session.csrfToken
   });
 }));
-
-
 router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (req, res) => {
-  const token = String(req.body.token || '');
-  const name = String(req.body.name || '').trim();
+  const token = String(req.body.token  '');
+  const name = String(req.body.name  '').trim();
   const password = req.body.password;
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);
-  if (token.length < 20 || token.length > 200) throw new HttpError(400, 'A valid class invitation is required.');
+  if (token.length < 20  token.length > 200) throw new HttpError(400, 'A valid class invitation is required.');
   if (nameError) throw new HttpError(400, nameError);
   if (passwordError) throw new HttpError(400, passwordError);
 
   const connection = await pool.getConnection();
   let userId;
   let schoolId;
+  let sessionVersion = 0;
   let email;
   try {
     await connection.beginTransaction();
@@ -451,19 +487,20 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
     schoolId = invitation.school_id;
 
     const [existingRows] = await connection.execute(
-      'SELECT id, role, status, password_hash FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
+      'SELECT id, role, status, password_hash, session_version FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
       [email]
     );
     const existing = existingRows[0];
     const passwordHash = await bcrypt.hash(password, 12);
     if (existing) {
-      if (existing.role !== 'student' || existing.status === 'inactive') {
+      if (existing.role !== 'student'  existing.status === 'inactive') {
         throw new HttpError(409, 'This email already belongs to an account that cannot join as a student. Contact the school administrator.');
       }
       if (existing.status === 'active' && existing.password_hash) {
         throw new HttpError(409, 'An account with this email already exists. Please sign in first, then open the invitation link again.');
       }
       userId = existing.id;
+      sessionVersion = Number(existing.session_version || 0);
       await connection.execute(
         'UPDATE users SET name = ?, password_hash = ?, status = ? WHERE id = ?',
         [name, passwordHash, 'active', userId]
@@ -503,9 +540,8 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
   } finally {
     connection.release();
   }
-
   await regenerateSession(req);
-  req.session.account = { id: userId, schoolId };
+  req.session.account = { id: userId, schoolId, sessionVersion };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
   res.status(201).json({
