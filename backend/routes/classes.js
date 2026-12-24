@@ -1,8 +1,13 @@
 const { Router } = require('express');
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { pool } = require('../db');
-const { HttpError, asyncRoute, requireAuth, requireRole } = require('../middleware');
+const { HttpError, asyncRoute, requireRole } = require('../middleware');
 const { requiredText, isValidEmail, normalizeEmail } = require('../validation');
+const {
+  canManageClass,
+  groupClassSubjectRows,
+  normalizeSubjectName
+} = require('../domain/class-subjects');
 const rateLimit = require('express-rate-limit');
 const nodemailer = require('nodemailer');
 
@@ -26,19 +31,6 @@ function hashCode(value) {
   return createHash('sha256').update(value.trim().toUpperCase()).digest('hex');
 }
 
-async function canManageClass(user, classId) {
-  const [rows] = await pool.execute(
-    `SELECT 1 FROM classes c
-      LEFT JOIN class_memberships m ON m.class_id = c.id AND m.user_id = ?
-     WHERE c.id = ? AND c.school_id = ?
-       AND (? = 'admin' OR (m.member_role = 'teacher'))
-      LIMIT 1`,
-    [user.id, classId, user.schoolId, user.role]
-  );
-  return rows.length > 0;
-}
-
-
 function invitationMailer() {
   if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) return null;
   return nodemailer.createTransport({
@@ -60,7 +52,9 @@ router.get('/invitations/:token', asyncRoute(async (req, res) => {
   const token = String(req.params.token || '');
   if (token.length < 20 || token.length > 200) throw new HttpError(404, 'This class invitation is invalid or expired.');
   const [rows] = await pool.execute(
-    `SELECT i.invited_email, i.expires_at, c.name AS class_name, c.subject,
+    `SELECT i.invited_email, i.expires_at, c.name AS class_name,
+            COALESCE((SELECT GROUP_CONCAT(cs.subject_name ORDER BY cs.subject_name SEPARATOR ', ')
+                        FROM class_subjects cs WHERE cs.class_id = c.id), c.subject) AS subject,
             s.name AS school_name
        FROM class_email_invitations i
        JOIN classes c ON c.id = i.class_id
@@ -80,7 +74,7 @@ router.get('/invitations/:token', asyncRoute(async (req, res) => {
   } });
 }));
 
-router.use(requireAuth);
+router.use(requireRole('student', 'teacher', 'admin'));
 
 // Create a student record from inside a class and send a one-time join link.
 // New students start as pending_setup and become active only after they use
@@ -92,12 +86,15 @@ router.post('/:id/students', inviteRateLimit, requireRole('admin', 'teacher'), a
   const nameError = requiredText(name, 'Student name', 120);
   if (nameError) throw new HttpError(400, nameError);
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid student email address.');
-  if (!(await canManageClass(req.authenticatedUser, req.params.id))) {
+  if (!(await canManageClass(pool, req.authenticatedUser, req.params.id))) {
     throw new HttpError(403, 'You cannot add students to this class.');
   }
 
   const [classRows] = await pool.execute(
-    `SELECT c.id, c.name, c.subject, c.school_id, s.name AS school_name
+    `SELECT c.id, c.name,
+            COALESCE((SELECT GROUP_CONCAT(cs.subject_name ORDER BY cs.subject_name SEPARATOR ', ')
+                        FROM class_subjects cs WHERE cs.class_id = c.id), c.subject) AS subject,
+            c.school_id, s.name AS school_name
        FROM classes c JOIN schools s ON s.id = c.school_id
       WHERE c.id = ? AND c.school_id = ? AND c.status = 'active' LIMIT 1`,
     [req.params.id, req.authenticatedUser.schoolId]
@@ -225,7 +222,7 @@ router.post('/:id/students', inviteRateLimit, requireRole('admin', 'teacher'), a
 }));
 
 router.post('/:id/email-invitations', inviteRateLimit, requireRole('admin', 'teacher'), asyncRoute(async (req, res) => {
-  if (!(await canManageClass(req.authenticatedUser, req.params.id))) {
+  if (!(await canManageClass(pool, req.authenticatedUser, req.params.id))) {
     throw new HttpError(403, 'You cannot invite students to this class.');
   }
   const rawEmails = Array.isArray(req.body.emails)
@@ -238,7 +235,10 @@ router.post('/:id/email-invitations', inviteRateLimit, requireRole('admin', 'tea
   if (invalid.length) throw new HttpError(400, `Invalid email address: ${invalid[0]}`);
 
   const [classRows] = await pool.execute(
-    `SELECT c.id, c.name, c.subject, s.name AS school_name
+    `SELECT c.id, c.name,
+            COALESCE((SELECT GROUP_CONCAT(cs.subject_name ORDER BY cs.subject_name SEPARATOR ', ')
+                        FROM class_subjects cs WHERE cs.class_id = c.id), c.subject) AS subject,
+            s.name AS school_name
        FROM classes c JOIN schools s ON s.id = c.school_id
       WHERE c.id = ? AND c.school_id = ? AND c.status = 'active' LIMIT 1`,
     [req.params.id, req.authenticatedUser.schoolId]
@@ -301,25 +301,45 @@ router.post('/:id/email-invitations', inviteRateLimit, requireRole('admin', 'tea
 router.get('/members', asyncRoute(async (req, res) => {
   const values = [req.authenticatedUser.schoolId];
   let where = 'WHERE sm.school_id = ?';
-  if (req.authenticatedUser.role !== 'admin') {
+  if (req.authenticatedUser.role === 'teacher') {
+    where += ` AND u.id IN (
+      SELECT DISTINCT member.user_id
+        FROM class_subjects cs
+        JOIN class_subject_teachers cst ON cst.class_subject_id = cs.id
+        JOIN class_memberships member ON member.class_id = cs.class_id
+        JOIN classes shared_class ON shared_class.id = cs.class_id AND shared_class.school_id = ?
+       WHERE cst.teacher_id = ? AND cst.status = 'active'
+    )`;
+    values.push(req.authenticatedUser.schoolId, req.session.account.id);
+  } else if (req.authenticatedUser.role === 'student') {
     where += ` AND u.id IN (
       SELECT DISTINCT member.user_id
         FROM class_memberships own
         JOIN class_memberships member ON member.class_id = own.class_id
         JOIN classes shared_class ON shared_class.id = own.class_id AND shared_class.school_id = ?
-       WHERE own.user_id = ? AND own.member_role = ?
+       WHERE own.user_id = ? AND own.member_role = 'student'
     )`;
-    values.push(req.authenticatedUser.schoolId, req.session.account.id, req.authenticatedUser.role);
+    values.push(req.authenticatedUser.schoolId, req.session.account.id);
   }
   const [members] = await pool.execute(
     `SELECT u.id, u.name, u.email, sm.role, u.status,
-            COALESCE(GROUP_CONCAT(DISTINCT c.name ORDER BY c.name SEPARATOR ', '), '—') AS className
+            CASE WHEN sm.role = 'teacher' THEN
+              COALESCE((
+                SELECT GROUP_CONCAT(DISTINCT tc.name ORDER BY tc.name SEPARATOR ', ')
+                  FROM class_subject_teachers cst
+                  JOIN class_subjects cs ON cs.id = cst.class_subject_id
+                  JOIN classes tc ON tc.id = cs.class_id
+                 WHERE cst.teacher_id = u.id AND cst.status = 'active'
+                   AND tc.school_id = sm.school_id
+              ), '—')
+            ELSE COALESCE(GROUP_CONCAT(DISTINCT c.name ORDER BY c.name SEPARATOR ', '), '—')
+            END AS className
        FROM users u
        JOIN school_memberships sm ON sm.user_id = u.id AND sm.status = 'active'
        LEFT JOIN class_memberships m ON m.user_id = u.id
        LEFT JOIN classes c ON c.id = m.class_id AND c.school_id = sm.school_id
        ${where}
-      GROUP BY u.id, sm.role, u.status
+      GROUP BY u.id, sm.role, sm.school_id, u.status
       ORDER BY u.name
       LIMIT 1000`,
     values
@@ -328,28 +348,74 @@ router.get('/members', asyncRoute(async (req, res) => {
 }));
 
 router.get('/', asyncRoute(async (req, res) => {
-  let sql = `SELECT c.id, c.name, c.subject, c.academic_year, c.status,
-                    COUNT(DISTINCT CASE WHEN m.member_role = 'student' THEN m.user_id END) AS student_count,
-                    GROUP_CONCAT(DISTINCT CASE WHEN tm.member_role = 'teacher' THEN tu.name END ORDER BY tu.name SEPARATOR ', ') AS teachers
+  let sql = `SELECT c.id, c.name, c.subject, c.grade_level, c.academic_year, c.status,
+                    COUNT(DISTINCT CASE WHEN m.member_role = 'student' THEN m.user_id END) AS student_count
                FROM classes c
-               LEFT JOIN class_memberships m ON m.class_id = c.id
-               LEFT JOIN class_memberships tm ON tm.class_id = c.id AND tm.member_role = 'teacher'
-               LEFT JOIN users tu ON tu.id = tm.user_id`;
+               LEFT JOIN class_memberships m ON m.class_id = c.id`;
   const values = [req.authenticatedUser.schoolId];
   sql += ' WHERE c.school_id = ?';
-  if (req.authenticatedUser.role !== 'admin') {
-    sql += ` AND c.id IN (SELECT class_id FROM class_memberships WHERE user_id = ?)`;
+  if (req.authenticatedUser.role === 'teacher') {
+    sql += ` AND EXISTS (
+      SELECT 1
+        FROM class_subjects cs
+        JOIN class_subject_teachers cst ON cst.class_subject_id = cs.id
+       WHERE cs.class_id = c.id AND cst.teacher_id = ? AND cst.status = 'active'
+    )`;
+    values.push(req.session.account.id);
+  } else if (req.authenticatedUser.role === 'student') {
+    sql += ` AND EXISTS (
+      SELECT 1 FROM class_memberships student_membership
+       WHERE student_membership.class_id = c.id
+         AND student_membership.user_id = ? AND student_membership.member_role = 'student'
+    )`;
     values.push(req.session.account.id);
   }
   sql += ' GROUP BY c.id ORDER BY c.name LIMIT 500';
   const [classes] = await pool.execute(sql, values);
-  res.json({ classes });
+  if (!classes.length) return res.json({ classes: [] });
+  const classIds = classes.map((item) => item.id);
+  const assignmentJoin = req.authenticatedUser.role === 'teacher'
+    ? 'cst.class_subject_id = cs.id AND cst.status = \'active\' AND cst.teacher_id = ?'
+    : req.authenticatedUser.role === 'admin'
+      ? 'cst.class_subject_id = cs.id'
+      : 'cst.class_subject_id = cs.id AND cst.status = \'active\'';
+  const assignmentValues = req.authenticatedUser.role === 'teacher'
+    ? [req.session.account.id, ...classIds]
+    : classIds;
+  const [assignmentRows] = await pool.query(
+    `SELECT cs.id, cs.class_id, cs.subject_name,
+            cst.teacher_id, u.name AS teacher_name, u.email AS teacher_email,
+            cst.status AS assignment_status
+       FROM class_subjects cs
+       LEFT JOIN class_subject_teachers cst ON ${assignmentJoin}
+       LEFT JOIN users u ON u.id = cst.teacher_id
+      WHERE cs.class_id IN (${classIds.map(() => '?').join(',')})
+      ORDER BY cs.subject_name, u.name`,
+    assignmentValues
+  );
+  const subjectsByClass = new Map(classes.map((item) => [item.id, []]));
+  for (const subject of groupClassSubjectRows(assignmentRows)) {
+    subjectsByClass.get(subject.classId)?.push(subject);
+  }
+  const result = classes.map((item) => {
+    const subjects = subjectsByClass.get(item.id) || [];
+    const teachers = [...new Set(subjects.flatMap((subject) => subject.teachers.map((teacher) => teacher.name)))];
+    return {
+      ...item,
+      subjects,
+      subject: subjects.map((subject) => subject.subjectName).join(', ') || item.subject,
+      teachers: teachers.join(', ') || '—'
+    };
+  });
+  res.json({ classes: result });
 }));
 
 router.post('/', requireRole('admin', 'teacher'), asyncRoute(async (req, res) => {
   const name = String(req.body.name || '').trim();
   const subject = String(req.body.subject || '').trim();
+  const gradeLevel = String(req.body.gradeLevel || '').trim();
   const academicYear = String(req.body.academicYear || '').trim();
+  if (gradeLevel.length > 40) throw new HttpError(400, 'Grade level must be 40 characters or fewer.');
   for (const [value, label, max] of [[name, 'Class name', 120], [subject, 'Subject', 120], [academicYear, 'Academic year', 20]]) {
     const error = requiredText(value, label, max);
     if (error) throw new HttpError(400, error);
@@ -368,16 +434,27 @@ router.post('/', requireRole('admin', 'teacher'), asyncRoute(async (req, res) =>
   if (!teachers.length) throw new HttpError(400, 'Choose an active or pending-setup teacher account.');
 
   const classId = randomUUID();
+  const subjectName = normalizeSubjectName(subject);
   const connection = await pool.getConnection();
+  const classSubjectId = randomUUID();
   try {
     await connection.beginTransaction();
     await connection.execute(
-      'INSERT INTO classes (id, school_id, name, subject, academic_year, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-      [classId, req.authenticatedUser.schoolId, name, subject, academicYear, req.session.account.id]
+      'INSERT INTO classes (id, school_id, name, subject, grade_level, academic_year, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [classId, req.authenticatedUser.schoolId, name, subject, gradeLevel || null, academicYear, req.session.account.id]
     );
     await connection.execute(
       'INSERT INTO class_memberships (class_id, user_id, member_role) VALUES (?, ?, ?)',
       [classId, teacherId, 'teacher']
+    );
+    await connection.execute(
+      'INSERT INTO class_subjects (id, class_id, subject_name) VALUES (?, ?, ?)',
+      [classSubjectId, classId, subjectName]
+    );
+    await connection.execute(
+      `INSERT INTO class_subject_teachers (class_subject_id, teacher_id, status, assigned_by)
+       VALUES (?, ?, 'active', ?)`,
+      [classSubjectId, teacherId, req.session.account.id]
     );
     await connection.commit();
   } catch (error) {
@@ -386,28 +463,45 @@ router.post('/', requireRole('admin', 'teacher'), asyncRoute(async (req, res) =>
   } finally {
     connection.release();
   }
-  res.status(201).json({ class: { id: classId, name, subject, academicYear, status: 'active', teacherId } });
+  res.status(201).json({
+    class: {
+      id: classId,
+      name,
+      subject: subjectName,
+      subjects: [{ id: classSubjectId, subjectName, teachers: [{ id: teacherId }] }],
+      gradeLevel,
+      academicYear,
+      status: 'active',
+      teacherId
+    }
+  });
 }));
 
 router.put('/:id', requireRole('admin', 'teacher'), asyncRoute(async (req, res) => {
-  if (!(await canManageClass(req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot edit this class.');
+  if (!(await canManageClass(pool, req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot edit this class.');
   const name = String(req.body.name || '').trim();
-  const subject = String(req.body.subject || '').trim();
+  const gradeLevel = String(req.body.gradeLevel || '').trim();
   const academicYear = String(req.body.academicYear || '').trim();
-  for (const [value, label, max] of [[name, 'Class name', 120], [subject, 'Subject', 120], [academicYear, 'Academic year', 20]]) {
+  if (gradeLevel.length > 40) throw new HttpError(400, 'Grade level must be 40 characters or fewer.');
+  for (const [value, label, max] of [[name, 'Class name', 120], [academicYear, 'Academic year', 20]]) {
     const error = requiredText(value, label, max);
     if (error) throw new HttpError(400, error);
   }
+  const [classes] = await pool.execute(
+    'SELECT subject FROM classes WHERE id = ? AND school_id = ? LIMIT 1',
+    [req.params.id, req.authenticatedUser.schoolId]
+  );
+  if (!classes.length) throw new HttpError(404, 'Class not found.');
   const [result] = await pool.execute(
-    'UPDATE classes SET name = ?, subject = ?, academic_year = ? WHERE id = ? AND school_id = ?',
-    [name, subject, academicYear, req.params.id, req.authenticatedUser.schoolId]
+    'UPDATE classes SET name = ?, grade_level = ?, academic_year = ? WHERE id = ? AND school_id = ?',
+    [name, gradeLevel || null, academicYear, req.params.id, req.authenticatedUser.schoolId]
   );
   if (!result.affectedRows) throw new HttpError(404, 'Class not found.');
-  res.json({ class: { id: req.params.id, name, subject, academicYear } });
+  res.json({ class: { id: req.params.id, name, subject: classes[0].subject, gradeLevel, academicYear } });
 }));
 
 router.delete('/:id', requireRole('admin', 'teacher'), asyncRoute(async (req, res) => {
-  if (!(await canManageClass(req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot delete this class.');
+  if (!(await canManageClass(pool, req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot delete this class.');
   const [assignedQuizzes] = await pool.execute(
     'SELECT COUNT(*) AS count FROM quizzes WHERE class_id = ? AND school_id = ?',
     [req.params.id, req.authenticatedUser.schoolId]
@@ -424,7 +518,12 @@ router.delete('/:id', requireRole('admin', 'teacher'), asyncRoute(async (req, re
 }));
 
 router.post('/:id/invitation-codes', asyncRoute(async (req, res) => {
-  if (!(await canManageClass(req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot create a code for this class.');
+  if (!(await canManageClass(pool, req.authenticatedUser, req.params.id))) throw new HttpError(403, 'You cannot create a code for this class.');
+  const [classes] = await pool.execute(
+    'SELECT id FROM classes WHERE id = ? AND school_id = ? AND status = ? LIMIT 1',
+    [req.params.id, req.authenticatedUser.schoolId, 'active']
+  );
+  if (!classes.length) throw new HttpError(404, 'Active class not found.');
   const bytes = randomBytes(8);
   const suffix = Array.from(bytes, (byte) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[byte % 32]).join('');
   const code = `SQ-${new Date().getFullYear()}-${suffix}`;
@@ -531,7 +630,8 @@ router.post('/:id/join', joinRateLimit, requireRole('student'), asyncRoute(async
       `SELECT codes.id, codes.class_id, codes.max_uses, codes.uses
          FROM class_invitation_codes codes
          JOIN classes c ON c.id = codes.class_id
-        WHERE codes.class_id = ? AND c.school_id = ? AND codes.code_hash = ? AND codes.revoked_at IS NULL
+        WHERE codes.class_id = ? AND c.school_id = ? AND c.status = 'active'
+          AND codes.code_hash = ? AND codes.revoked_at IS NULL
           AND (codes.expires_at IS NULL OR codes.expires_at > UTC_TIMESTAMP())
           AND (codes.max_uses IS NULL OR codes.uses < codes.max_uses)
         FOR UPDATE`,
