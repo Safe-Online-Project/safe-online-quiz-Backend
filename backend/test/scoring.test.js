@@ -88,3 +88,29 @@ test('an unanswered true/false question cannot receive credit when true is corre
   }];
   assert.deepEqual(calculateScore(questions, { truth: null }), { score: 0, maximum: 1 });
 });
+
+test('scores ordering and image/audio multiple-choice questions, while essays await teacher grading', () => {
+  const questions = [
+    { id: 'ordering', question_type: 'ordering', points: 2, question_data: { items: ['Plan', 'Build', 'Test'] } },
+    { id: 'image', question_type: 'image_based', points: 1, question_data: { options: [{ text: 'Correct image answer', isCorrect: true }, { text: 'Wrong', isCorrect: false }] } },
+    { id: 'audio', question_type: 'audio_based', points: 1, question_data: { options: [{ text: 'Wrong', isCorrect: false }, { text: 'Correct audio answer', isCorrect: true }] } },
+    { id: 'essay', question_type: 'essay', points: 5, question_data: { maxLength: 5000 } }
+  ];
+  assert.deepEqual(calculateScore(questions, {
+    ordering: ['Plan', 'Build', 'Test'], image: 0, audio: 1, essay: 'A considered response.'
+  }), { score: 4, maximum: 9 });
+  assert.deepEqual(calculateScore(questions, {
+    ordering: ['Build', 'Plan', 'Test'], image: 1, audio: 0, essay: 'A considered response.'
+  }), { score: 0, maximum: 9 });
+});
+
+test('image and audio question public data do not reveal answer correctness', () => {
+  for (const type of ['image_based', 'audio_based']) {
+    const result = publicQuestion({
+      id: `${type}-1`, question_type: type, prompt: 'Identify the media', points: 1, position: 1,
+      question_data: { mediaUrl: '/media/sample', options: [{ text: 'A', isCorrect: true }, { text: 'B', isCorrect: false }] }
+    });
+    assert.equal(result.data.mediaUrl, '/media/sample');
+    assert.equal(JSON.stringify(result).includes('isCorrect'), false);
+  }
+});
