@@ -62,11 +62,11 @@ router.get('/classes/:classId/subjects', asyncRoute(async (req, res) => {
   res.json({ class: classes[0], subjects: groupClassSubjectRows(rows) });
 }));
 router.post('/classes/:classId/subjects', asyncRoute(async (req, res) => {
-  if (!Array.isArray(req.body.assignments)  req.body.assignments.length < 1  req.body.assignments.length > 100) {
+  if (!Array.isArray(req.body.assignments) || req.body.assignments.length < 1 || req.body.assignments.length > 100) {
     throw new HttpError(400, 'Provide between 1 and 100 teacher-subject assignments.');
   }
   const assignments = req.body.assignments.map((item) => ({
-    teacherId: String(item?.teacherId  '').trim(),
+    teacherId: String(item?.teacherId ?? '').trim(),
     subjectName: normalizeSubjectName(item?.subjectName)
   }));
   if (assignments.some((item) => !item.teacherId)) {
@@ -149,7 +149,7 @@ router.delete('/classes/:classId/subjects/:classSubjectId/teachers/:teacherId', 
 
 router.post('/memberships', asyncRoute(async (req, res) => {
   const email = normalizeEmail(req.body.email);
-  const role = String(req.body.role  '').toLowerCase();
+  const role = String(req.body.role ?? '').toLowerCase();
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
   if (!['student', 'teacher', 'admin'].includes(role)) throw new HttpError(400, 'Choose a valid school role.');
   const [users] = await pool.execute('SELECT id FROM users WHERE email = ? LIMIT 1', [email]);
@@ -164,13 +164,13 @@ router.post('/memberships', asyncRoute(async (req, res) => {
 }));
 
 async function createInvitedAccount(req, res, requestedRole) {
-  const name = String(req.body.name  '').trim();
+  const name = String(req.body.name ?? '').trim();
   const email = normalizeEmail(req.body.email);
   const nameError = requiredText(name, 'Name', 120);
   if (nameError) throw new HttpError(400, nameError);
   if (!['student', 'teacher'].includes(requestedRole)) throw new HttpError(400, 'Choose a student or teacher role.');
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
-  const classId = String(req.body.classId  '');
+  const classId = String(req.body.classId ?? '');
   if (requestedRole === 'student' && !classId) throw new HttpError(400, 'Choose a class for the student account.');
   if (requestedRole === 'teacher' && classId) {
     throw new HttpError(400, 'Assign teachers to class subjects after creating their account.');
@@ -225,7 +225,7 @@ async function createInvitedAccount(req, res, requestedRole) {
   }
 }
 router.post('/users', asyncRoute(async (req, res) => {
-  await createInvitedAccount(req, res, String(req.body.role  '').toLowerCase());
+  await createInvitedAccount(req, res, String(req.body.role ?? '').toLowerCase());
 }));
 
 router.post('/teachers', asyncRoute(async (req, res) => {
@@ -240,7 +240,7 @@ router.post('/users/:id/setup-link', asyncRoute(async (req, res) => {
     [req.params.id, req.authenticatedUser.schoolId]
   );
   const teacher = users[0];
-  if (!teacher  !['student', 'teacher'].includes(teacher.role)) throw new HttpError(404, 'User account not found.');
+  if (!teacher || !['student', 'teacher'].includes(teacher.role)) throw new HttpError(404, 'User account not found.');
   if (teacher.status === 'inactive') throw new HttpError(409, 'Activate this account before creating a setup link.');
 
   const connection = await pool.getConnection();
@@ -263,9 +263,9 @@ router.post('/users/:id/setup-link', asyncRoute(async (req, res) => {
 
 router.patch('/users/:id', asyncRoute(async (req, res) => {
   if (req.params.id === req.session.account.id) throw new HttpError(400, 'You cannot edit your own account here.');
-  const name = String(req.body.name  '').trim();
+  const name = String(req.body.name ?? '').trim();
   const email = normalizeEmail(req.body.email);
-  const accountRole = String(req.body.role  '').toLowerCase();
+  const accountRole = String(req.body.role ?? '').toLowerCase();
   const nameError = requiredText(name, 'Name', 120);
   if (nameError) throw new HttpError(400, nameError);
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
@@ -337,7 +337,7 @@ router.patch('/users/:id/status', asyncRoute(async (req, res) => {
 router.delete('/users/:id', asyncRoute(async (req, res) => {
   if (req.params.id === req.session.account.id) throw new HttpError(400, 'You cannot delete your own account.');
   const [membership] = await pool.execute(
-    SELECT role FROM school_memberships WHERE school_id = ? AND user_id = ? LIMIT 1,
+    'SELECT role FROM school_memberships WHERE school_id = ? AND user_id = ? LIMIT 1',
     [req.authenticatedUser.schoolId, req.params.id]
   );
   if (!membership.length || membership[0].role === 'admin') throw new HttpError(404, 'User account not found or cannot be removed.');

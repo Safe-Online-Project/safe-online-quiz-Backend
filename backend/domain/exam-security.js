@@ -22,8 +22,8 @@ const DEFAULT_SECURITY_SETTINGS = Object.freeze({
 });
 
 function asBoolean(value, fallback) {
-  if (value === undefined  value === null) return fallback;
-  return value === true  value === 1  value === '1';
+  if (value === undefined || value === null) return fallback;
+  return value === true || value === 1 || value === '1';
 }
 
 function fromRow(row, fallback = DEFAULT_SECURITY_SETTINGS) {
@@ -39,15 +39,15 @@ function fromRow(row, fallback = DEFAULT_SECURITY_SETTINGS) {
     focusMonitoringEnabled: asBoolean(row.focus_monitoring_enabled, fallback.focusMonitoringEnabled),
     maxViolations: Number(row.max_violations ?? fallback.maxViolations),
     autoSubmitEnabled: asBoolean(row.auto_submit_enabled, fallback.autoSubmitEnabled),
-    warningMessage: String(row.warning_message  fallback.warningMessage),
+    warningMessage: String(row.warning_message ?? fallback.warningMessage),
     examDurationMinutes: row.exam_duration_minutes == null ? fallback.examDurationMinutes : Number(row.exam_duration_minutes),
     randomizeQuestions: asBoolean(row.randomize_questions, fallback.randomizeQuestions),
     randomizeOptions: asBoolean(row.randomize_options, fallback.randomizeOptions),
     questionNavigationEnabled: asBoolean(row.question_navigation_enabled, fallback.questionNavigationEnabled),
     allowPreviousQuestions: asBoolean(row.allow_previous_questions, fallback.allowPreviousQuestions),
     requireSeb: asBoolean(row.require_seb, fallback.requireSeb),
-    sebConfigKey: String(row.seb_config_key  fallback.sebConfigKey  ''),
-    sebStartUrl: String(row.seb_start_url  fallback.sebStartUrl  ''),
+    sebConfigKey: String(row.seb_config_key ?? fallback.sebConfigKey ?? ''),
+    sebStartUrl: String(row.seb_start_url ?? fallback.sebStartUrl ?? ''),
     sebAllowedUrls: Array.isArray(allowedUrls) ? allowedUrls : []
   };
 }function toDatabase(settings) {
@@ -65,9 +65,9 @@ function fromRow(row, fallback = DEFAULT_SECURITY_SETTINGS) {
     settings.questionNavigationEnabled ? 1 : 0,
     settings.allowPreviousQuestions ? 1 : 0,
     settings.requireSeb ? 1 : 0,
-    settings.sebConfigKey  null,
-    settings.sebStartUrl  null,
-    JSON.stringify(settings.sebAllowedUrls  [])
+    settings.sebConfigKey || null,
+    settings.sebStartUrl || null,
+    JSON.stringify(settings.sebAllowedUrls ?? [])
   ];
 }
 
@@ -125,7 +125,7 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
   }
   if (Object.prototype.hasOwnProperty.call(input, 'maxViolations')) {
     const value = Number(input.maxViolations);
-    if (!Number.isInteger(value)  value < 1  value > 20) {
+    if (!Number.isInteger(value) || value < 1 || value > 20) {
       const error = new Error('Maximum violations must be between 1 and 20.');
       error.status = 400;
       throw error;
@@ -133,8 +133,8 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
     result.maxViolations = value;
   }
   if (Object.prototype.hasOwnProperty.call(input, 'examDurationMinutes')) {
-    const value = input.examDurationMinutes === null  input.examDurationMinutes === '' ? null : Number(input.examDurationMinutes);
-    if (value !== null && (!Number.isInteger(value)  value < 1  value > 600)) {
+    const value = input.examDurationMinutes === null || input.examDurationMinutes === '' ? null : Number(input.examDurationMinutes);
+    if (value !== null && (!Number.isInteger(value) || value < 1 || value > 600)) {
       const error = new Error('Exam duration override must be between 1 and 600 minutes.');
       error.status = 400;
       throw error;
@@ -142,15 +142,15 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
     result.examDurationMinutes = value;
   }
   if (Object.prototype.hasOwnProperty.call(input, 'warningMessage')) {
-    const value = String(input.warningMessage  '').trim();
-    if (!value  value.length > 500) {
+    const value = String(input.warningMessage ?? '').trim();
+    if (!value || value.length > 500) {
       const error = new Error('Warning message must contain 1 to 500 characters.');
       error.status = 400;throw error;
     }
     result.warningMessage = value;
   }
   if (Object.prototype.hasOwnProperty.call(input, 'sebConfigKey')) {
-    const value = String(input.sebConfigKey  '').trim();
+    const value = String(input.sebConfigKey ?? '').trim();
     if (value.length > 128) {
       const error = new Error('SEB Config Key must be 128 characters or fewer.');
       error.status = 400;
@@ -159,8 +159,8 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
     result.sebConfigKey = value;
   }
   if (Object.prototype.hasOwnProperty.call(input, 'sebStartUrl')) {
-    const value = String(input.sebStartUrl  '').trim();
-    if (value && (!/^https:\/\//i.test(value)  value.length > 500)) {
+    const value = String(input.sebStartUrl ?? '').trim();
+    if (value && (!/^https:\/\//i.test(value) || value.length > 500)) {
       const error = new Error('SEB start URL must be a valid HTTPS URL.');
       error.status = 400;
       throw error;
@@ -169,7 +169,7 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
   }
   if (Object.prototype.hasOwnProperty.call(input, 'sebAllowedUrls')) {
     const urls = input.sebAllowedUrls;
-    if (!Array.isArray(urls)  urls.length > 30  urls.some((url) => typeof url !== 'string'  url.length > 500 || !/^https:\/\//i.test(url))) {
+    if (!Array.isArray(urls) || urls.length > 30 || urls.some((url) => typeof url !== 'string' || url.length > 500 || !/^https:\/\//i.test(url))) {
       const error = new Error('SEB allowed URLs must be a list of up to 30 HTTPS URLs.');
       error.status = 400;
       throw error;
@@ -185,7 +185,7 @@ function normalizeSettings(input, base = DEFAULT_SECURITY_SETTINGS) {
 }
 
 async function saveSettings(connection, schoolId, quizId, settings) {
-  const scopeKey = quizId  GLOBAL_SCOPE_KEY;
+  const scopeKey = quizId || GLOBAL_SCOPE_KEY;
   const values = toDatabase(settings);
   await connection.execute(
     `INSERT INTO exam_security_settings
@@ -208,7 +208,7 @@ async function saveSettings(connection, schoolId, quizId, settings) {
 }
 
 function safeHashCompare(received, expected) {
-  if (!/^[a-f0-9]{64}$/i.test(received  '')  !/^[a-f0-9]{64}$/i.test(expected  '')) return false;
+  if (!/^[a-f0-9]{64}$/i.test(received ?? '') || !/^[a-f0-9]{64}$/i.test(expected ?? '')) return false;
   const left = Buffer.from(received, 'hex');
   const right = Buffer.from(expected, 'hex');
   return left.length === right.length && timingSafeEqual(left, right);
@@ -217,15 +217,15 @@ function safeHashCompare(received, expected) {
 function verifySebConfigRequest(req, settings) {
   if (!settings.requireSeb) return true;
   if (!settings.sebConfigKey) return false;// Classic SEB: the hash is specific to the URL of each HTTP request.
-  const classicHash = String(req.get('X-SafeExamBrowser-ConfigKeyHash')  '').trim().toLowerCase();
+  const classicHash = String(req.get('X-SafeExamBrowser-ConfigKeyHash') ?? '').trim().toLowerCase();
   const requestedUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`.split('#')[0];
   const classicExpected = createHash('sha256').update(`${requestedUrl}${settings.sebConfigKey}`).digest('hex');
   if (safeHashCompare(classicHash, classicExpected)) return true;
 
   // Modern SEB WebKit: the JavaScript API exposes the Config Key hash for the current page URL.
-  const jsHash = String(req.get('X-SafeExamBrowser-JS-ConfigKeyHash')  '').trim().toLowerCase();
-  const pageUrlHeader = String(req.get('X-SafeExamBrowser-Page-URL')  '').trim();
-  if (!pageUrlHeader  !jsHash) return false;
+  const jsHash = String(req.get('X-SafeExamBrowser-JS-ConfigKeyHash') ?? '').trim().toLowerCase();
+  const pageUrlHeader = String(req.get('X-SafeExamBrowser-Page-URL') ?? '').trim();
+  if (!pageUrlHeader || !jsHash) return false;
   try {
     const pageUrl = new URL(pageUrlHeader);
     const expectedOrigin = `${req.protocol}://${req.get('host')}`;
