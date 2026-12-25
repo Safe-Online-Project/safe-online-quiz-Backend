@@ -11,6 +11,8 @@ const adminRoutes = require('./routes/admin');
 const classRoutes = require('./routes/classes');
 const quizRoutes = require('./routes/quizzes');
 const announcementRoutes = require('./routes/announcements');
+const examRoutes = require('./routes/exams');
+const platformRoutes = require('./routes/platform');
 
 const port = Number(process.env.PORT || 3000);
 const sessionSecret = process.env.SESSION_SECRET || '';
@@ -44,7 +46,8 @@ app.use(helmet({
       scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdn.jsdelivr.net', 'data:'],
-      imgSrc: ["'self'", 'data:', 'blob:'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+      mediaSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
@@ -86,8 +89,10 @@ app.get('/api/health', async (req, res, next) => {
 app.use('/api', csrfProtection);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/platform', platformRoutes);
 app.use('/api/classes', classRoutes);
 app.use('/api/quizzes', quizRoutes);
+app.use('/api/exams', examRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api', (req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use(express.static(path.resolve(__dirname, '..', 'frontend'), {
