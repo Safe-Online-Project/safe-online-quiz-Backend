@@ -44,8 +44,8 @@ function cleanUser(row) {
     email: row.email,
     role: row.role,
     status: row.status,
-    schoolId: row.schoolId ?? row.school_id,
-    schoolName: row.schoolName ?? row.school_name
+    schoolId: row.schoolId || row.school_id,
+    schoolName: row.schoolName || row.school_name
   };
 }
 
@@ -123,7 +123,7 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
-  const schoolId = String(req.body.schoolId ?? '');
+  const schoolId = String(req.body.schoolId || '');
   if (!schoolId || schoolId.length > 36) throw new HttpError(400, 'Choose a school.');
   const [rows] = await pool.execute(
     `SELECT m.role, s.id AS schoolId, s.name AS schoolName
@@ -150,7 +150,7 @@ router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
-  const name = String(req.body.name ?? '').trim();
+  const name = String(req.body.name || '').trim();
   const email = normalizeEmail(req.body.email);
   const nameError = requiredText(name, 'Name', 120);
   if (nameError) throw new HttpError(400, nameError);
@@ -203,13 +203,13 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
   if (!memberships.length && !isPlatformAdmin) {
     throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
   }
-  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId ?? '')) || memberships[0];
+  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId || '')) || memberships[0];
   if (req.body.schoolId && !memberships.some((membership) => membership.schoolId === String(req.body.schoolId))) {
     throw new HttpError(403, 'You do not belong to this school.');
   }
   user.role = isPlatformAdmin ? 'platform_admin' : selectedSchool.role;
-  user.schoolId = selectedSchool?.schoolId ?? null;
-  user.schoolName = selectedSchool?.schoolName ?? null;
+  user.schoolId = selectedSchool?.schoolId || null;
+  user.schoolName = selectedSchool?.schoolName || null;
 
   await regenerateSession(req);
   req.session.cookie.maxAge = req.body.rememberMe === true
@@ -217,8 +217,8 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
     : SESSION_MAX_AGE;
   req.session.account = {
     id: user.id,
-    schoolId: selectedSchool?.schoolId ?? null,
-    sessionVersion: Number(user.session_version ?? 0)
+    schoolId: selectedSchool?.schoolId || null,
+    sessionVersion: Number(user.session_version || 0)
   };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
@@ -235,7 +235,7 @@ router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
     'SELECT password_hash, session_version FROM users WHERE id = ? AND status = ? LIMIT 1',
     [req.session.account.id, 'active']
   );
-  if (!rows.length || !rows[0].password_hash || !(await bcrypt.compare(String(req.body.currentPassword ?? ''), rows[0].password_hash))) {
+  if (!rows.length || !rows[0].password_hash || !(await bcrypt.compare(String(req.body.currentPassword || ''), rows[0].password_hash))) {
     throw new HttpError(400, 'Your current password is incorrect.');
   }
   const passwordError = validatePassword(req.body.newPassword);
@@ -263,7 +263,7 @@ router.post('/logout', requireAuth, asyncRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 router.post('/setup-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token ?? '');
+  const token = String(req.body.token || '');
   const password = req.body.password;
   const passwordError = validatePassword(password);
   if (!token || token.length > 200) throw new HttpError(400, 'A valid setup token is required.');
@@ -355,7 +355,7 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
 }));
 
 router.post('/reset-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token ?? '');
+  const token = String(req.body.token || '');
   const passwordError = validatePassword(req.body.password);
   if (!token || token.length > 200) throw new HttpError(400, 'A valid password reset token is required.');
   if (passwordError) throw new HttpError(400, passwordError);
@@ -390,10 +390,10 @@ router.post('/reset-password', asyncRoute(async (req, res) => {
 }));
 
 router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
-  const name = String(req.body.name ?? '').trim();
+  const name = String(req.body.name || '').trim();
   const email = normalizeEmail(req.body.email);
   const password = req.body.password;
-  const invitationCode = String(req.body.invitationCode ?? '').trim().toUpperCase();
+  const invitationCode = String(req.body.invitationCode || '').trim().toUpperCase();
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);
   if (nameError) throw new HttpError(400, nameError);
@@ -456,8 +456,8 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
   });
 }));
 router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (req, res) => {
-  const token = String(req.body.token ?? '');
-  const name = String(req.body.name ?? '').trim();
+  const token = String(req.body.token || '');
+  const name = String(req.body.name || '').trim();
   const password = req.body.password;
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);

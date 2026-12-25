@@ -3,7 +3,7 @@ function normalizeText(value) {
 }
 
 function scoreQuestion(question, response) {
-  const data = question.question_data ?? {};
+  const data = question.question_data || {};
   const type = question.question_type;
 
   if (type === 'multiple_choice' || type === 'image_based' || type === 'audio_based') {
@@ -55,16 +55,16 @@ function scoreQuestion(question, response) {
 
 function calculateScore(questions, responses) {
   let score = 0;
-  const maximum = questions.reduce((sum, question) => sum + Number(question.points ?? 0), 0);
+  const maximum = questions.reduce((sum, question) => sum + Number(question.points || 0), 0);
   questions.forEach((question) => {
-    if (scoreQuestion(question, responses[question.id])) score += Number(question.points ?? 0);
+    if (scoreQuestion(question, responses[question.id])) score += Number(question.points || 0);
   });
   return { score, maximum };
 }function publicQuestion(question, securitySettings = {}) {
-  const data = question.question_data ?? {};
+  const data = question.question_data || {};
   let publicData = {};
   if (['multiple_choice', 'multiple_select', 'image_based', 'audio_based'].includes(question.question_type)) {
-    const options = (data.options ?? []).map((option, index) => ({ text: option.text, originalIndex: index }));
+    const options = (data.options || []).map((option, index) => ({ text: option.text, originalIndex: index }));
     if (securitySettings.randomizeOptions) {
       for (let index = options.length - 1; index > 0; index -= 1) {
         const swapIndex = Math.floor(Math.random() * (index + 1));
