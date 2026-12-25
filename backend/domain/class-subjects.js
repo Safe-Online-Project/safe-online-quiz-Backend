@@ -1,8 +1,8 @@
 const { HttpError } = require('../middleware');
 
 function normalizeSubjectName(value) {
-  const subjectName = String(value  '').trim().replace(/\s+/g, ' ');
-  if (!subjectName  subjectName.length > 120) {
+  const subjectName = String(value || '').trim().replace(/\s+/g, ' ');
+  if (!subjectName || subjectName.length > 120) {
     throw new HttpError(400, 'Subject name must be between 1 and 120 characters.');
   }
   return subjectName;

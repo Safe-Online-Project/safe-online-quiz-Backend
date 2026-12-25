@@ -1,7 +1,7 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 
 function setupUrl(token) {
-  const baseUrl = process.env.APP_URL  `http://localhost:${process.env.PORT  3000}`;
+  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
   const link = new URL('/auth/set-new-password.html', baseUrl);
   link.searchParams.set('setup', token);
   return link.href;

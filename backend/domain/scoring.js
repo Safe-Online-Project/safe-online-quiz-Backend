@@ -3,10 +3,10 @@ function normalizeText(value) {
 }
 
 function scoreQuestion(question, response) {
-  const data = question.question_data  {};
+  const data = question.question_data || {};
   const type = question.question_type;
 
-  if (type === 'multiple_choice'  type === 'image_based'  type === 'audio_based') {
+  if (type === 'multiple_choice' || type === 'image_based' || type === 'audio_based') {
     const options = Array.isArray(data.options) ? data.options : [];
     const selected = typeof response === 'number' ? options[response] : options.find((option) => option.text === response);
     return Boolean(selected && selected.isCorrect);
@@ -28,7 +28,7 @@ function scoreQuestion(question, response) {
     return String(response).toLowerCase() === String(data.correctValue).toLowerCase();
   }
 
-  if (type === 'fill_blank'  type === 'short_answer') {
+  if (type === 'fill_blank' || type === 'short_answer') {
     const accepted = Array.isArray(data.acceptedAnswers) ? data.acceptedAnswers : [];
     return accepted.some((answer) => normalizeText(answer) === normalizeText(response));
   }
@@ -44,7 +44,7 @@ function scoreQuestion(question, response) {
 
   if (type === 'matching') {
     const pairs = Array.isArray(data.pairs) ? data.pairs : [];
-    if (!response  typeof response !== 'object'  Array.isArray(response)) return false;
+    if (!response || typeof response !== 'object' || Array.isArray(response)) return false;
     return pairs.length > 0 && pairs.every((pair, index) =>
       normalizeText(response[index]) === normalizeText(pair.right)
     );
@@ -55,16 +55,16 @@ function scoreQuestion(question, response) {
 
 function calculateScore(questions, responses) {
   let score = 0;
-  const maximum = questions.reduce((sum, question) => sum + Number(question.points  0), 0);
+  const maximum = questions.reduce((sum, question) => sum + Number(question.points || 0), 0);
   questions.forEach((question) => {
-    if (scoreQuestion(question, responses[question.id])) score += Number(question.points  0);
+    if (scoreQuestion(question, responses[question.id])) score += Number(question.points || 0);
   });
   return { score, maximum };
 }function publicQuestion(question, securitySettings = {}) {
-  const data = question.question_data  {};
+  const data = question.question_data || {};
   let publicData = {};
   if (['multiple_choice', 'multiple_select', 'image_based', 'audio_based'].includes(question.question_type)) {
-    const options = (data.options  []).map((option, index) => ({ text: option.text, originalIndex: index }));
+    const options = (data.options || []).map((option, index) => ({ text: option.text, originalIndex: index }));
     if (securitySettings.randomizeOptions) {
       for (let index = options.length - 1; index > 0; index -= 1) {
         const swapIndex = Math.floor(Math.random() * (index + 1));
@@ -74,7 +74,7 @@ function calculateScore(questions, responses) {
     publicData = {
       options: options.map((option) => ({ text: option.text })),
       optionOrder: options.map((option) => option.originalIndex),
-      ...(question.question_type === 'image_based'  question.question_type === 'audio_based' ? { mediaUrl: data.mediaUrl } : {})
+      ...(question.question_type === 'image_based' || question.question_type === 'audio_based' ? { mediaUrl: data.mediaUrl } : {})
     };
   } else if (question.question_type === 'true_false') {
     publicData = { options: ['True', 'False'] };
@@ -88,7 +88,7 @@ function calculateScore(questions, responses) {
     }
     publicData = { items };
   } else if (question.question_type === 'essay') {
-    publicData = { maxLength: Number(data.maxLength)  5000 };
+    publicData = { maxLength: Number(data.maxLength) || 5000 };
   } else if (question.question_type === 'matching') {
     const pairs = Array.isArray(data.pairs) ? data.pairs : [];
     const rightOptions = pairs.map((pair) => pair.right);

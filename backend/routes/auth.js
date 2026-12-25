@@ -44,8 +44,8 @@ function cleanUser(row) {
     email: row.email,
     role: row.role,
     status: row.status,
-    schoolId: row.schoolId  row.school_id,
-    schoolName: row.schoolName  row.school_name
+    schoolId: row.schoolId || row.school_id,
+    schoolName: row.schoolName || row.school_name
   };
 }
 
@@ -62,16 +62,16 @@ function saveSession(req) {
 }
 
 function passwordResetUrl(token) {
-  const baseUrl = process.env.APP_URL  `http://localhost:${process.env.PORT  3000}`;
+  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
   const link = new URL('/auth/set-new-password.html', baseUrl);
   link.searchParams.set('token', token);
   return link.href;
 }
 function resetMailer() {
-  if (!process.env.SMTP_HOST  !process.env.SMTP_USER  !process.env.SMTP_PASSWORD) return null;
+  if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) return null;
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT  587),
+    port: Number(process.env.SMTP_PORT || 587),
     secure: process.env.SMTP_SECURE === 'true',
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD }
   });
@@ -123,8 +123,8 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
-  const schoolId = String(req.body.schoolId  '');
-  if (!schoolId  schoolId.length > 36) throw new HttpError(400, 'Choose a school.');
+  const schoolId = String(req.body.schoolId || '');
+  if (!schoolId || schoolId.length > 36) throw new HttpError(400, 'Choose a school.');
   const [rows] = await pool.execute(
     `SELECT m.role, s.id AS schoolId, s.name AS schoolName
        FROM school_memberships m
@@ -150,7 +150,7 @@ router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
 }));
 
 router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
-  const name = String(req.body.name  '').trim();
+  const name = String(req.body.name || '').trim();
   const email = normalizeEmail(req.body.email);
   const nameError = requiredText(name, 'Name', 120);
   if (nameError) throw new HttpError(400, nameError);
@@ -174,7 +174,7 @@ router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
 router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
   const email = normalizeEmail(req.body.email);
   const password = req.body.password;
-  if (!isValidEmail(email)  typeof password !== 'string'  password.length > 200) {
+  if (!isValidEmail(email) || typeof password !== 'string' || password.length > 200) {
     throw new HttpError(400, 'Enter a valid email address and password.');
   }
 
@@ -183,7 +183,7 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
     [email]
   );
   const user = rows[0];
-  if (!user  user.status !== 'active'  !user.password_hash  !(await bcrypt.compare(password, user.password_hash))) {
+  if (!user || user.status !== 'active' || !user.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
     throw new HttpError(401, 'Incorrect email or password.');
   }
 
@@ -203,13 +203,13 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
   if (!memberships.length && !isPlatformAdmin) {
     throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
   }
-  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId  ''))  memberships[0];
+  const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId || '')) || memberships[0];
   if (req.body.schoolId && !memberships.some((membership) => membership.schoolId === String(req.body.schoolId))) {
     throw new HttpError(403, 'You do not belong to this school.');
   }
   user.role = isPlatformAdmin ? 'platform_admin' : selectedSchool.role;
-  user.schoolId = selectedSchool?.schoolId  null;
-  user.schoolName = selectedSchool?.schoolName  null;
+  user.schoolId = selectedSchool?.schoolId || null;
+  user.schoolName = selectedSchool?.schoolName || null;
 
   await regenerateSession(req);
   req.session.cookie.maxAge = req.body.rememberMe === true
@@ -217,8 +217,8 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
     : SESSION_MAX_AGE;
   req.session.account = {
     id: user.id,
-    schoolId: selectedSchool?.schoolId  null,
-    sessionVersion: Number(user.session_version  0)
+    schoolId: selectedSchool?.schoolId || null,
+    sessionVersion: Number(user.session_version || 0)
   };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
@@ -235,7 +235,7 @@ router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
     'SELECT password_hash, session_version FROM users WHERE id = ? AND status = ? LIMIT 1',
     [req.session.account.id, 'active']
   );
-  if (!rows.length  !rows[0].password_hash  !(await bcrypt.compare(String(req.body.currentPassword  ''), rows[0].password_hash))) {
+  if (!rows.length || !rows[0].password_hash || !(await bcrypt.compare(String(req.body.currentPassword || ''), rows[0].password_hash))) {
     throw new HttpError(400, 'Your current password is incorrect.');
   }
   const passwordError = validatePassword(req.body.newPassword);
@@ -263,10 +263,10 @@ router.post('/logout', requireAuth, asyncRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 router.post('/setup-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token  '');
+  const token = String(req.body.token || '');
   const password = req.body.password;
   const passwordError = validatePassword(password);
-  if (!token  token.length > 200) throw new HttpError(400, 'A valid setup token is required.');
+  if (!token || token.length > 200) throw new HttpError(400, 'A valid setup token is required.');
   if (passwordError) throw new HttpError(400, passwordError);
 
   const connection = await pool.getConnection();
@@ -281,7 +281,7 @@ router.post('/setup-password', asyncRoute(async (req, res) => {
       [hashToken(token)]
     );
     const invitation = tokens[0];
-    if (!invitation  !['student', 'teacher', 'admin'].includes(invitation.role)  invitation.status === 'inactive') {
+    if (!invitation || !['student', 'teacher', 'admin'].includes(invitation.role) || invitation.status === 'inactive') {
       throw new HttpError(400, 'This setup link is invalid, expired, or already used.');
     }
 
@@ -335,7 +335,7 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
     if (mailer) {
       try {
         await mailer.sendMail({
-          from: process.env.SMTP_FROM  process.env.SMTP_USER,
+          from: process.env.SMTP_FROM || process.env.SMTP_USER,
           to: user.email,
           subject: 'Reset your SafeQuiz password',
           text: `Use this one-time link within one hour to reset your password: ${url}`
@@ -355,9 +355,9 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
 }));
 
 router.post('/reset-password', asyncRoute(async (req, res) => {
-  const token = String(req.body.token  '');
+  const token = String(req.body.token || '');
   const passwordError = validatePassword(req.body.password);
-  if (!token  token.length > 200) throw new HttpError(400, 'A valid password reset token is required.');
+  if (!token || token.length > 200) throw new HttpError(400, 'A valid password reset token is required.');
   if (passwordError) throw new HttpError(400, passwordError);
 
   const connection = await pool.getConnection();
@@ -390,16 +390,16 @@ router.post('/reset-password', asyncRoute(async (req, res) => {
 }));
 
 router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
-  const name = String(req.body.name  '').trim();
+  const name = String(req.body.name || '').trim();
   const email = normalizeEmail(req.body.email);
   const password = req.body.password;
-  const invitationCode = String(req.body.invitationCode  '').trim().toUpperCase();
+  const invitationCode = String(req.body.invitationCode || '').trim().toUpperCase();
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);
   if (nameError) throw new HttpError(400, nameError);
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
   if (passwordError) throw new HttpError(400, passwordError);
-  if (!invitationCode  invitationCode.length > 80) throw new HttpError(400, 'Enter a valid class invitation code.');
+  if (!invitationCode || invitationCode.length > 80) throw new HttpError(400, 'Enter a valid class invitation code.');
   const connection = await pool.getConnection();
   let userId;
   let schoolId;
@@ -456,12 +456,12 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
   });
 }));
 router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (req, res) => {
-  const token = String(req.body.token  '');
-  const name = String(req.body.name  '').trim();
+  const token = String(req.body.token || '');
+  const name = String(req.body.name || '').trim();
   const password = req.body.password;
   const nameError = requiredText(name, 'Name', 120);
   const passwordError = validatePassword(password);
-  if (token.length < 20  token.length > 200) throw new HttpError(400, 'A valid class invitation is required.');
+  if (token.length < 20 || token.length > 200) throw new HttpError(400, 'A valid class invitation is required.');
   if (nameError) throw new HttpError(400, nameError);
   if (passwordError) throw new HttpError(400, passwordError);
 
@@ -493,7 +493,7 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
     const existing = existingRows[0];
     const passwordHash = await bcrypt.hash(password, 12);
     if (existing) {
-      if (existing.role !== 'student'  existing.status === 'inactive') {
+      if (existing.role !== 'student' || existing.status === 'inactive') {
         throw new HttpError(409, 'This email already belongs to an account that cannot join as a student. Contact the school administrator.');
       }
       if (existing.status === 'active' && existing.password_hash) {
