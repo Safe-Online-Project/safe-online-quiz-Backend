@@ -6,6 +6,7 @@ const nodemailer = require('nodemailer');
 const { pool } = require('../db');
 const { HttpError, asyncRoute, requireAuth } = require('../middleware');
 const { effectiveRole } = require('../domain/platform-owner');
+const { getAppBaseUrl } = require('../domain/account-setup');
 const { isValidEmail, normalizeEmail, requiredText, validatePassword } = require('../validation');
 
 const router = Router();
@@ -62,8 +63,7 @@ function saveSession(req) {
 }
 
 function passwordResetUrl(token) {
-  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
-  const link = new URL('/auth/set-new-password.html', baseUrl);
+  const link = new URL('/auth/set-new-password.html', getAppBaseUrl());
   link.searchParams.set('token', token);
   return link.href;
 }
@@ -493,7 +493,7 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
     const existing = existingRows[0];
     const passwordHash = await bcrypt.hash(password, 12);
     if (existing) {
-      if (existing.role !== 'student' || existing.status === 'inactive') {
+      if (existing.status === 'inactive') {
         throw new HttpError(409, 'This email already belongs to an account that cannot join as a student. Contact the school administrator.');
       }
       if (existing.status === 'active' && existing.password_hash) {

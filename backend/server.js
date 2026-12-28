@@ -6,6 +6,7 @@ const MySQLStoreFactory = require('express-mysql-session');
 const helmet = require('helmet');
 const { pool, sessionPool } = require('./db');
 const { csrfProtection } = require('./middleware');
+const { isAllowedOrigin } = require('./origin-policy');
 const authRoutes = require('./routes/auth');
 const adminRoutes = require('./routes/admin');
 const classRoutes = require('./routes/classes');
@@ -56,6 +57,20 @@ app.use(helmet({
   },
   crossOriginEmbedderPolicy: false
 }));
+app.use((req, res, next) => {
+  const origin = req.get('Origin');
+  if (!origin) return next();
+  if (!isAllowedOrigin(origin, `${req.protocol}://${req.get('host')}`)) {
+    return res.status(403).json({ error: 'Origin is not allowed.' });
+  }
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token, X-SafeQuiz-School');
+  res.vary('Origin');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
   if (req.body === undefined) req.body = {};

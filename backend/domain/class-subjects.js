@@ -83,13 +83,16 @@ async function canManageClass(db, account, classId) {
   if (account.role !== 'teacher') return false;
   const [rows] = await db.execute(
     `SELECT 1
-       FROM class_subjects cs
-       JOIN class_subject_teachers cst ON cst.class_subject_id = cs.id
-       JOIN classes c ON c.id = cs.class_id
-      WHERE cs.class_id = ? AND c.school_id = ? AND c.status = 'active'
-        AND cst.teacher_id = ? AND cst.status = 'active'
+       FROM classes c
+      WHERE c.id = ? AND c.school_id = ? AND c.status = 'active'
+        AND (c.created_by = ? OR EXISTS (
+          SELECT 1
+            FROM class_subjects cs
+            JOIN class_subject_teachers cst ON cst.class_subject_id = cs.id
+           WHERE cs.class_id = c.id AND cst.teacher_id = ? AND cst.status = 'active'
+        ))
       LIMIT 1`,
-    [classId, account.schoolId, account.id]
+    [classId, account.schoolId, account.id, account.id]
   );
   return rows.length > 0;
 }

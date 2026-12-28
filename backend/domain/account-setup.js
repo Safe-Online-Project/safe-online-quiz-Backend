@@ -1,8 +1,11 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 
+function getAppBaseUrl() {
+  return process.env.APP_URL || 'http://localhost:5501';
+}
+
 function setupUrl(token) {
-  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
-  const link = new URL('/auth/set-new-password.html', baseUrl);
+  const link = new URL('/auth/set-new-password.html', getAppBaseUrl());
   link.searchParams.set('setup', token);
   return link.href;
 }
@@ -21,4 +24,4 @@ async function createSetupLink(connection, userId, adminId) {
   return setupUrl(token);
 }
 
-module.exports = { createSetupLink };
+module.exports = { createSetupLink, getAppBaseUrl };

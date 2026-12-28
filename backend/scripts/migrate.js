@@ -54,6 +54,7 @@ async function migrate() {
     await ensureColumn(db, 'users', 'session_version', 'BIGINT UNSIGNED NOT NULL DEFAULT 0');
     await ensureColumn(db, 'classes', 'school_id', 'CHAR(36) NULL');
     await ensureColumn(db, 'classes', 'grade_level', 'VARCHAR(40) NULL');
+    await db.query('ALTER TABLE classes MODIFY subject VARCHAR(120) NULL');
     await ensureColumn(db, 'quizzes', 'school_id', 'CHAR(36) NULL');
     await ensureColumn(db, 'quizzes', 'class_subject_id', 'CHAR(36) NULL');
     await ensureIndex(db, 'quizzes', 'idx_quizzes_class_subject', 'INDEX `idx_quizzes_class_subject` (`class_subject_id`)');

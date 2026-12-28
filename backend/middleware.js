@@ -1,6 +1,7 @@
 const { timingSafeEqual } = require('node:crypto');
 const { pool } = require('./db');
 const { effectiveRole } = require('./domain/platform-owner');
+const { isAllowedOrigin } = require('./origin-policy');
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -64,7 +65,17 @@ function requireAuth(req, res, next) {
 function requireRole(...roles) {
   return (req, res, next) => authenticatedUser(req, res)
     .then((user) => {
-      if (!roles.includes(user.role)) throw new HttpError(403, 'You do not have permission to perform this action.');
+      if (!roles.includes(user.role)) {
+        console.warn(JSON.stringify({
+          event: 'authorization_denied',
+          userId: user.id,
+          role: user.role,
+          requiredRoles: roles,
+          method: req.method,
+          path: `${req.baseUrl}${req.path}`
+        }));
+        throw new HttpError(403, 'You do not have permission to perform this action.');
+      }
       next();
     })
     .catch(next);
@@ -81,7 +92,7 @@ function csrfProtection(req, res, next) {
     return next(new HttpError(403, 'Your session expired. Refresh the page and try again.'));
   }
   const origin = req.get('Origin');
-  if (origin && origin !== `${req.protocol}://${req.get('host')}`) {
+  if (origin && !isAllowedOrigin(origin, `${req.protocol}://${req.get('host')}`)) {
     return next(new HttpError(403, 'Cross-site request rejected.'));
   }
   next();

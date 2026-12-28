@@ -93,7 +93,7 @@ router.get('/quizzes/:quizId/settings', asyncRoute(async (req, res) => {
   if (account.role === 'student') {
     if (!quiz.class_id || quiz.status === 'draft') throw new HttpError(403, 'You do not have access to this quiz.');
     const [membership] = await pool.execute(
-      'SELECT 1 FROM class_memberships WHERE class_id = ? AND user_id = ? LIMIT 1',
+      "SELECT 1 FROM class_memberships WHERE class_id = ? AND user_id = ? AND member_role = 'student' LIMIT 1",
       [quiz.class_id, account.id]
     );
     if (!membership.length) throw new HttpError(403, 'You do not have access to this quiz.');

@@ -59,7 +59,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```env
 NODE_ENV=development
 PORT=3000
-APP_URL=http://localhost:3000
+APP_URL=http://localhost:5501
 SESSION_SECRET=PASTE_THE_RANDOM_VALUE_HERE
 
 MYSQL_HOST=127.0.0.1
@@ -93,19 +93,13 @@ npm run db:create-admin
 
 ## ៥. បើក Website
 
-នៅតែថត `backend` ដំណើរការ៖
+នៅថត `backend` ដំណើរការ Backend API៖
 
 ```bash
 npm start
 ```
 
-បើក Browser ទៅកាន់៖
-
-```text
-http://localhost:3000
-```
-
-សូមកុំបើក `frontend/index.html` ដោយ `file://` ឬ Live Server ព្រោះ Login, Session និង API ត្រូវដំណើរការតាម Node.js Server ដដែល។
+Backend ដំណើរការនៅ `http://localhost:3000`។ នៅ Frontend project ដាច់ដោយឡែក សូមបើក `frontend/index.html` ដោយប្រើ **Go Live** (ជាទូទៅ `http://localhost:5501`) ហើយបើកអាសយដ្ឋាននោះក្នុង Browser។ `APP_URL` ត្រូវកំណត់ទៅ Frontend origin ដូចគ្នា ដើម្បីឱ្យតំណកំណត់ពាក្យសម្ងាត់ និងតំណអញ្ជើញបើកទំព័រ Frontend ត្រឹមត្រូវ។
 
 ## ៦. របៀបចាប់ផ្ដើមប្រើប្រាស់
 
@@ -195,7 +189,7 @@ SMTP_FROM=SafeQuiz <noreply@your-school.edu>
 
 ប្រើតម្លៃ SMTP ពិតពីអ្នកផ្តល់សេវាអ៊ីមែលរបស់សាលា។ កុំប្រើពាក្យសម្ងាត់អ៊ីមែលផ្ទាល់ខ្លួន ប្រសិនបើអ្នកផ្តល់សេវាតម្រូវឱ្យប្រើ App Password ឬ SMTP credential ដាច់ដោយឡែក។
 
-**សំខាន់អំពី `APP_URL`:** វាត្រូវជាអាសយដ្ឋានដែលសិស្សអាចបើកបាន។ `http://localhost:3000` ដំណើរការតែលើកុំព្យូទ័រដែលកំពុងរត់ Server ប៉ុណ្ណោះ។ សិស្សដែលបើកអ៊ីមែលនៅលើកុំព្យូទ័រផ្សេងនឹងមិនអាចប្រើ `localhost` របស់គ្រូបានទេ។ សម្រាប់ការប្រើប្រាស់ពិត សូមដាក់ Website លើ Server/Hosting ដែលមាន Domain និង HTTPS ឬប្រើអាសយដ្ឋានបណ្ដាញក្នុងសាលាដែលសិស្សអាចចូលដល់បាន។
+**សំខាន់អំពី `APP_URL`:** វាត្រូវជាអាសយដ្ឋាន Frontend ដែលអ្នកប្រើអាចបើកបាន។ ក្នុងការអភិវឌ្ឍន៍មូលដ្ឋាន ប្រើ `http://localhost:5501` ប្រសិនបើ Live Server ដំណើរការនៅ port 5501។ សម្រាប់ការប្រើប្រាស់ពិត សូមកំណត់វាទៅ Frontend domain ដែលមាន HTTPS ឬអាសយដ្ឋានបណ្ដាញក្នុងសាលាដែលអ្នកប្រើអាចចូលដល់បាន។
 
 តំណកំណត់ពាក្យសម្ងាត់សម្រាប់គណនីដែល Admin បង្កើត ត្រូវបានបង្ហាញក្នុង Dashboard ដើម្បីចម្លង និងចែករំលែកដោយដៃ។
 

@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS classes (
   id CHAR(36) PRIMARY KEY,
   school_id CHAR(36) NOT NULL,
   name VARCHAR(120) NOT NULL,
-  subject VARCHAR(120) NOT NULL,
+  subject VARCHAR(120) NULL,
   grade_level VARCHAR(40) NULL,
   academic_year VARCHAR(20) NOT NULL,
   status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',

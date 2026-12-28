@@ -47,10 +47,17 @@ test('only an active teacher assignment grants access to manage a class subject'
   );
 });
 
-test('class management checks use an active class-subject teacher assignment', async () => {
+test('class management allows creators and teachers with an active subject assignment', async () => {
   const account = { id: 'teacher-a', role: 'teacher', schoolId: 'school-a' };
   const assignedDb = {
     async execute() {
+      return [[{ 1: 1 }]];
+    }
+  };
+  const creatorDb = {
+    async execute(sql, values) {
+      assert.match(sql, /c\.created_by = \?/);
+      assert.deepEqual(values, ['class-a', 'school-a', 'teacher-a', 'teacher-a']);
       return [[{ 1: 1 }]];
     }
   };
@@ -61,6 +68,7 @@ test('class management checks use an active class-subject teacher assignment', a
   };
 
   assert.equal(await canManageClass(assignedDb, account, 'class-a'), true);
+  assert.equal(await canManageClass(creatorDb, account, 'class-a'), true);
   assert.equal(await canManageClass(unassignedDb, account, 'class-a'), false);
 });
 
