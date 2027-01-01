@@ -5,14 +5,20 @@ const session = require('express-session');
 const MySQLStoreFactory = require('express-mysql-session');
 const helmet = require('helmet');
 const { pool, sessionPool } = require('./db');
+const { getFrontendBaseUrl } = require('./domain/account-setup');
 const { csrfProtection } = require('./middleware');
+const { expireOverdueAttempts } = require('./domain/exam-expiry');
 const authRoutes = require('./routes/auth');
 const adminRoutes = require('./routes/admin');
 const classRoutes = require('./routes/classes');
 const quizRoutes = require('./routes/quizzes');
 const announcementRoutes = require('./routes/announcements');
+const notificationRoutes = require('./routes/notifications');
+const examRoutes = require('./routes/exams');
+const platformRoutes = require('./routes/platform');
 
 const port = Number(process.env.PORT || 3000);
+const EXAM_EXPIRY_INTERVAL_MS = 15 * 1000;
 const sessionSecret = process.env.SESSION_SECRET || '';
 if (sessionSecret.length < 32 || /replace-this|change-me|your-secret|example/i.test(sessionSecret)) {
   throw new Error('Set SESSION_SECRET to a unique random value of at least 32 characters in backend/.env. Do not use the sample value.');
@@ -44,7 +50,8 @@ app.use(helmet({
       scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://cdn.jsdelivr.net'],
       fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdn.jsdelivr.net', 'data:'],
-      imgSrc: ["'self'", 'data:', 'blob:'],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+      mediaSrc: ["'self'", 'data:', 'blob:', 'https:'],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
@@ -86,9 +93,12 @@ app.get('/api/health', async (req, res, next) => {
 app.use('/api', csrfProtection);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/platform', platformRoutes);
 app.use('/api/classes', classRoutes);
 app.use('/api/quizzes', quizRoutes);
+app.use('/api/exams', examRoutes);
 app.use('/api/announcements', announcementRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api', (req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use(express.static(path.resolve(__dirname, '..', 'frontend'), {
   extensions: ['html'],
@@ -108,7 +118,19 @@ app.use((error, req, res, next) => {
 });
 
 async function start() {
+  if (process.env.NODE_ENV === 'production') getFrontendBaseUrl();
   await pool.query('SELECT 1');
+  const expireAttempts = async () => {
+    try {
+      const expiredCount = await expireOverdueAttempts(pool);
+      if (expiredCount) console.info(`Automatically expired ${expiredCount} overdue exam attempt(s).`);
+    } catch (error) {
+      console.error('Could not expire overdue exam attempts:', error);
+    }
+  };
+  void expireAttempts();
+  const examExpiryTimer = setInterval(expireAttempts, EXAM_EXPIRY_INTERVAL_MS);
+  examExpiryTimer.unref();
   app.listen(port, () => {
     console.log(`SafeQuiz server listening at http://localhost:${port}`);
   });

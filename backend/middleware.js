@@ -1,5 +1,7 @@
 const { timingSafeEqual } = require('node:crypto');
 const { pool } = require('./db');
+const { effectiveRole } = require('./domain/platform-owner');
+const { isAllowedOrigin } = require('./origin-policy');
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -19,26 +21,37 @@ async function authenticatedUser(req, res) {
   const sessionSchoolId = req.session.account.schoolId || null;
   const schoolId = requestedSchoolId || sessionSchoolId;
   const [rows] = await pool.execute(
-    `SELECT u.id, u.name, u.email, u.status, m.role, m.school_id, s.name AS school_name
+    `SELECT u.id, u.name, u.email, u.status, u.session_version, m.role, m.school_id, s.name AS school_name,
+            EXISTS (SELECT 1 FROM platform_admins pa WHERE pa.user_id = u.id) AS is_platform_admin
        FROM users u
-       JOIN school_memberships m ON m.user_id = u.id AND m.status = 'active'
-       JOIN schools s ON s.id = m.school_id
-      WHERE u.id = ? AND (? IS NULL OR m.school_id = ?)
+       LEFT JOIN school_memberships m
+         ON m.user_id = u.id AND m.status = 'active'
+        AND (? IS NULL OR m.school_id = ?)
+       LEFT JOIN schools s ON s.id = m.school_id
+      WHERE u.id = ?
       ORDER BY m.created_at, m.school_id
       LIMIT 1`,
-    [req.session.account.id, schoolId, schoolId]
+    [schoolId, schoolId, req.session.account.id]
   );
   let user = rows[0];
-  if (!user && requestedSchoolId) {
+  if (requestedSchoolId && !user?.school_id) {
     throw new HttpError(403, 'You do not belong to the selected school.');
   }
-  if (!user || user.status !== 'active') {
+  if (!user || user.status !== 'active' || (!user.school_id && !user.is_platform_admin)) {
     await new Promise((resolve, reject) => {
       req.session.destroy((error) => error ? reject(error) : resolve());
     });
     res.clearCookie('safequiz.sid');
     throw new HttpError(401, 'Your account is unavailable. Please sign in again.');
   }
+  if (Number(req.session.account.sessionVersion || 0) !== Number(user.session_version || 0)) {
+    await new Promise((resolve, reject) => {
+      req.session.destroy((error) => error ? reject(error) : resolve());
+    });
+    res.clearCookie('safequiz.sid');
+    throw new HttpError(401, 'Your session has expired. Please sign in again.');
+  }
+  user.role = effectiveRole(user.role, Boolean(user.is_platform_admin));
   user.schoolId = user.school_id;
   user.schoolName = user.school_name;
   req.authenticatedUser = user;
@@ -69,7 +82,7 @@ function csrfProtection(req, res, next) {
     return next(new HttpError(403, 'Your session expired. Refresh the page and try again.'));
   }
   const origin = req.get('Origin');
-  if (origin && origin !== `${req.protocol}://${req.get('host')}`) {
+  if (origin && !isAllowedOrigin(origin, `${req.protocol}://${req.get('host')}`)) {
     return next(new HttpError(403, 'Cross-site request rejected.'));
   }
   next();

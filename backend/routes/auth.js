@@ -5,9 +5,15 @@ const rateLimit = require('express-rate-limit');
 const nodemailer = require('nodemailer');
 const { pool } = require('../db');
 const { HttpError, asyncRoute, requireAuth } = require('../middleware');
+const { getFrontendBaseUrl } = require('../domain/account-setup');
+const { notifyStudentJoined, notifyWithoutBlocking } = require('../domain/notifications');
+const { effectiveRole } = require('../domain/platform-owner');
 const { isValidEmail, normalizeEmail, requiredText, validatePassword } = require('../validation');
+const { decodeProfilePhoto, encodeProfilePhoto } = require('../domain/profile-photo');
 
 const router = Router();
+const SESSION_MAX_AGE = 8 * 60 * 60 * 1000;
+const REMEMBERED_SESSION_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 const loginRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -59,18 +65,19 @@ function saveSession(req) {
 }
 
 function passwordResetUrl(token) {
-  const baseUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`;
-  const link = new URL('/auth/set-new-password.html', baseUrl);
+  const link = new URL('/auth/set-new-password.html', getFrontendBaseUrl());
   link.searchParams.set('token', token);
   return link.href;
 }
-
 function resetMailer() {
   if (!process.env.SMTP_HOST || !process.env.SMTP_USER || !process.env.SMTP_PASSWORD) return null;
   return nodemailer.createTransport({
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT || 587),
     secure: process.env.SMTP_SECURE === 'true',
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 60000,
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD }
   });
 }
@@ -117,7 +124,26 @@ router.get('/me', requireAuth, asyncRoute(async (req, res) => {
       ORDER BY m.created_at, s.name`,
     [req.session.account.id]
   );
-  res.json({ user: cleanUser(req.authenticatedUser), schools: memberships });
+  const [users] = await pool.execute(
+    'SELECT avatar_data FROM users WHERE id = ? LIMIT 1',
+    [req.session.account.id]
+  );
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    user: { ...cleanUser(req.authenticatedUser), avatar: users[0]?.avatar_data || null },
+    schools: memberships
+  });
+}));
+
+router.post('/profile-photo', requireAuth, asyncRoute(async (req, res) => {
+  const photo = decodeProfilePhoto(req.body.photo);
+  const avatar = encodeProfilePhoto(photo);
+  await pool.execute(
+    'UPDATE users SET avatar_data = ? WHERE id = ?',
+    [avatar, req.session.account.id]
+  );
+  res.set('Cache-Control', 'no-store');
+  res.json({ avatar });
 }));
 
 router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
@@ -138,7 +164,13 @@ router.post('/switch-school', requireAuth, asyncRoute(async (req, res) => {
   );
   req.session.account.schoolId = rows[0].schoolId;
   await saveSession(req);
-  res.json({ user: cleanUser({ ...users[0], ...rows[0] }) });
+  res.json({
+    user: cleanUser({
+      ...users[0],
+      ...rows[0],
+      role: effectiveRole(rows[0].role, req.authenticatedUser.role === 'platform_admin')
+    })
+  });
 }));
 
 router.patch('/profile', requireAuth, asyncRoute(async (req, res) => {
@@ -171,7 +203,7 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
   }
 
   const [rows] = await pool.execute(
-    'SELECT id, name, email, password_hash, status FROM users WHERE email = ? LIMIT 1',
+    'SELECT id, name, email, password_hash, status, session_version FROM users WHERE email = ? LIMIT 1',
     [email]
   );
   const user = rows[0];
@@ -187,25 +219,44 @@ router.post('/login', loginRateLimit, asyncRoute(async (req, res) => {
       ORDER BY m.created_at, s.name`,
     [user.id]
   );
-  if (!memberships.length) throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
+  const [platformAdmins] = await pool.execute(
+    'SELECT 1 FROM platform_admins WHERE user_id = ? LIMIT 1',
+    [user.id]
+  );
+  const isPlatformAdmin = platformAdmins.length > 0;
+  if (!memberships.length && !isPlatformAdmin) {
+    throw new HttpError(403, 'Your account is not a member of a school yet. Contact an administrator.');
+  }
   const selectedSchool = memberships.find((membership) => membership.schoolId === String(req.body.schoolId || '')) || memberships[0];
   if (req.body.schoolId && !memberships.some((membership) => membership.schoolId === String(req.body.schoolId))) {
     throw new HttpError(403, 'You do not belong to this school.');
   }
-  user.role = selectedSchool.role;
-  user.schoolId = selectedSchool.schoolId;
-  user.schoolName = selectedSchool.schoolName;
+  user.role = isPlatformAdmin ? 'platform_admin' : selectedSchool.role;
+  user.schoolId = selectedSchool?.schoolId || null;
+  user.schoolName = selectedSchool?.schoolName || null;
 
   await regenerateSession(req);
-  req.session.account = { id: user.id, schoolId: selectedSchool.schoolId };
+  req.session.cookie.maxAge = req.body.rememberMe === true
+    ? REMEMBERED_SESSION_MAX_AGE
+    : SESSION_MAX_AGE;
+  req.session.account = {
+    id: user.id,
+    schoolId: selectedSchool?.schoolId || null,
+    sessionVersion: Number(user.session_version || 0)
+  };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
-  res.json({ user: cleanUser(user), schools: memberships, csrfToken: req.session.csrfToken });
+  res.json({
+    user: cleanUser(user),
+    schools: memberships,
+    isPlatformAdmin,
+    csrfToken: req.session.csrfToken
+  });
 }));
 
 router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   const [rows] = await pool.execute(
-    'SELECT password_hash FROM users WHERE id = ? AND status = ? LIMIT 1',
+    'SELECT password_hash, session_version FROM users WHERE id = ? AND status = ? LIMIT 1',
     [req.session.account.id, 'active']
   );
   if (!rows.length || !rows[0].password_hash || !(await bcrypt.compare(String(req.body.currentPassword || ''), rows[0].password_hash))) {
@@ -215,7 +266,16 @@ router.post('/change-password', requireAuth, asyncRoute(async (req, res) => {
   if (passwordError) throw new HttpError(400, passwordError);
   if (req.body.currentPassword === req.body.newPassword) throw new HttpError(400, 'Choose a password different from your current one.');
   const passwordHash = await bcrypt.hash(req.body.newPassword, 12);
-  await pool.execute('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, req.session.account.id]);
+  await pool.execute(
+    'UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?',
+    [passwordHash, req.session.account.id]
+  );
+  const [updatedUsers] = await pool.execute(
+    'SELECT session_version FROM users WHERE id = ? LIMIT 1',
+    [req.session.account.id]
+  );
+  req.session.account.sessionVersion = Number(updatedUsers[0].session_version);
+  await saveSession(req);
   res.json({ ok: true });
 }));
 
@@ -226,7 +286,6 @@ router.post('/logout', requireAuth, asyncRoute(async (req, res) => {
   res.clearCookie('safequiz.sid');
   res.json({ ok: true });
 }));
-
 router.post('/setup-password', asyncRoute(async (req, res) => {
   const token = String(req.body.token || '');
   const password = req.body.password;
@@ -246,13 +305,13 @@ router.post('/setup-password', asyncRoute(async (req, res) => {
       [hashToken(token)]
     );
     const invitation = tokens[0];
-    if (!invitation || !['student', 'teacher'].includes(invitation.role) || invitation.status === 'inactive') {
+    if (!invitation || !['student', 'teacher', 'admin'].includes(invitation.role) || invitation.status === 'inactive') {
       throw new HttpError(400, 'This setup link is invalid, expired, or already used.');
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
     await connection.execute(
-      'UPDATE users SET password_hash = ?, status = ? WHERE id = ?',
+      'UPDATE users SET password_hash = ?, status = ?, session_version = session_version + 1 WHERE id = ?',
       [passwordHash, 'active', invitation.user_id]
     );
     await connection.execute(
@@ -280,7 +339,6 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
   if (process.env.NODE_ENV === 'production' && !mailer) {
     throw new HttpError(503, 'Password reset email is not configured. Contact your administrator.');
   }
-
   const [users] = await pool.execute(
     'SELECT id, email FROM users WHERE email = ? AND status = ? LIMIT 1',
     [email, 'active']
@@ -311,6 +369,7 @@ router.post('/forgot-password', resetRateLimit, asyncRoute(async (req, res) => {
           'UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE token_hash = ?',
           [hashToken(token)]
         );
+        console.error('Password reset email failed:', error.code || 'SMTP_ERROR');
         throw new HttpError(503, 'The password reset email could not be sent. Please try again later.');
       }
     } else {
@@ -339,7 +398,10 @@ router.post('/reset-password', asyncRoute(async (req, res) => {
     );
     if (!rows.length) throw new HttpError(400, 'This password reset link is invalid, expired, or already used.');
     const passwordHash = await bcrypt.hash(req.body.password, 12);
-    await connection.execute('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, rows[0].user_id]);
+    await connection.execute(
+      'UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?',
+      [passwordHash, rows[0].user_id]
+    );
     await connection.execute('UPDATE password_reset_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL', [rows[0].user_id]);
     await connection.execute('UPDATE account_setup_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL', [rows[0].user_id]);
     await connection.commit();
@@ -363,17 +425,17 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
   if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
   if (passwordError) throw new HttpError(400, passwordError);
   if (!invitationCode || invitationCode.length > 80) throw new HttpError(400, 'Enter a valid class invitation code.');
-
   const connection = await pool.getConnection();
   let userId;
   let schoolId;
   try {
     await connection.beginTransaction();
     const [codes] = await connection.execute(
-      `SELECT codes.id, codes.class_id, codes.max_uses, codes.uses, classes.school_id
+      `SELECT codes.id, codes.class_id, codes.max_uses, codes.uses, classes.school_id, classes.name AS class_name
          FROM class_invitation_codes codes
          JOIN classes ON classes.id = codes.class_id
         WHERE code_hash = ? AND revoked_at IS NULL
+          AND classes.status = 'active'
           AND (expires_at IS NULL OR expires_at > UTC_TIMESTAMP())
           AND (max_uses IS NULL OR uses < max_uses)
         FOR UPDATE`,
@@ -402,6 +464,13 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
     );
     await connection.execute('UPDATE class_invitation_codes SET uses = uses + 1 WHERE id = ?', [code.id]);
     await connection.commit();
+    await notifyWithoutBlocking('class membership', () => notifyStudentJoined(connection, {
+      schoolId: code.school_id,
+      classId: code.class_id,
+      studentId: userId,
+      studentName: name,
+      className: code.class_name
+    }));
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -410,7 +479,7 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
   }
 
   await regenerateSession(req);
-  req.session.account = { id: userId, schoolId };
+  req.session.account = { id: userId, schoolId, sessionVersion: 0 };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
   res.status(201).json({
@@ -418,8 +487,6 @@ router.post('/register', registerRateLimit, asyncRoute(async (req, res) => {
     csrfToken: req.session.csrfToken
   });
 }));
-
-
 router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (req, res) => {
   const token = String(req.body.token || '');
   const name = String(req.body.name || '').trim();
@@ -433,11 +500,12 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
   const connection = await pool.getConnection();
   let userId;
   let schoolId;
+  let sessionVersion = 0;
   let email;
   try {
     await connection.beginTransaction();
     const [invites] = await connection.execute(
-      `SELECT i.id AS invitation_id, i.class_id, i.invited_email, c.school_id
+      `SELECT i.id AS invitation_id, i.class_id, i.invited_email, c.school_id, c.name AS class_name
          FROM class_email_invitations i
          JOIN classes c ON c.id = i.class_id
         WHERE i.token_hash = ? AND i.used_at IS NULL AND i.revoked_at IS NULL
@@ -451,7 +519,7 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
     schoolId = invitation.school_id;
 
     const [existingRows] = await connection.execute(
-      'SELECT id, role, status, password_hash FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
+      'SELECT id, role, status, password_hash, session_version FROM users WHERE email = ? LIMIT 1 FOR UPDATE',
       [email]
     );
     const existing = existingRows[0];
@@ -464,6 +532,7 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
         throw new HttpError(409, 'An account with this email already exists. Please sign in first, then open the invitation link again.');
       }
       userId = existing.id;
+      sessionVersion = Number(existing.session_version || 0);
       await connection.execute(
         'UPDATE users SET name = ?, password_hash = ?, status = ? WHERE id = ?',
         [name, passwordHash, 'active', userId]
@@ -497,15 +566,21 @@ router.post('/register-class-invitation', registerRateLimit, asyncRoute(async (r
     await connection.execute('UPDATE class_email_invitations SET used_at = UTC_TIMESTAMP() WHERE id = ?', [invitation.invitation_id]);
     await connection.execute('UPDATE account_setup_tokens SET used_at = UTC_TIMESTAMP() WHERE user_id = ? AND used_at IS NULL', [userId]);
     await connection.commit();
+    await notifyWithoutBlocking('class membership', () => notifyStudentJoined(connection, {
+      schoolId,
+      classId: invitation.class_id,
+      studentId: userId,
+      studentName: name,
+      className: invitation.class_name
+    }));
   } catch (error) {
     await connection.rollback();
     throw error;
   } finally {
     connection.release();
   }
-
   await regenerateSession(req);
-  req.session.account = { id: userId, schoolId };
+  req.session.account = { id: userId, schoolId, sessionVersion };
   req.session.csrfToken = randomBytes(32).toString('hex');
   await saveSession(req);
   res.status(201).json({

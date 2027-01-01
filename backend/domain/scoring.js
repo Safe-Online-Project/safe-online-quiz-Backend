@@ -6,7 +6,7 @@ function scoreQuestion(question, response) {
   const data = question.question_data || {};
   const type = question.question_type;
 
-  if (type === 'multiple_choice') {
+  if (type === 'multiple_choice' || type === 'image_based' || type === 'audio_based') {
     const options = Array.isArray(data.options) ? data.options : [];
     const selected = typeof response === 'number' ? options[response] : options.find((option) => option.text === response);
     return Boolean(selected && selected.isCorrect);
@@ -33,6 +33,15 @@ function scoreQuestion(question, response) {
     return accepted.some((answer) => normalizeText(answer) === normalizeText(response));
   }
 
+  if (type === 'ordering') {
+    const expected = Array.isArray(data.items) ? data.items.map(normalizeText) : [];
+    const selected = Array.isArray(response) ? response.map(normalizeText) : [];
+    return expected.length > 0 && selected.length === expected.length &&
+      expected.every((value, index) => value === selected[index]);
+  }
+
+  if (type === 'essay') return false; // Essay responses require teacher grading.
+
   if (type === 'matching') {
     const pairs = Array.isArray(data.pairs) ? data.pairs : [];
     if (!response || typeof response !== 'object' || Array.isArray(response)) return false;
@@ -51,21 +60,43 @@ function calculateScore(questions, responses) {
     if (scoreQuestion(question, responses[question.id])) score += Number(question.points || 0);
   });
   return { score, maximum };
-}
-
-function publicQuestion(question) {
+}function publicQuestion(question, securitySettings = {}) {
   const data = question.question_data || {};
   let publicData = {};
-  if (question.question_type === 'multiple_choice' || question.question_type === 'multiple_select') {
-    publicData = { options: (data.options || []).map((option) => ({ text: option.text })) };
+  if (['multiple_choice', 'multiple_select', 'image_based', 'audio_based'].includes(question.question_type)) {
+    const options = (data.options || []).map((option, index) => ({ text: option.text, originalIndex: index }));
+    if (securitySettings.randomizeOptions) {
+      for (let index = options.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [options[index], options[swapIndex]] = [options[swapIndex], options[index]];
+      }
+    }
+    publicData = {
+      options: options.map((option) => ({ text: option.text })),
+      optionOrder: options.map((option) => option.originalIndex),
+      ...(question.question_type === 'image_based' || question.question_type === 'audio_based' ? { mediaUrl: data.mediaUrl } : {})
+    };
   } else if (question.question_type === 'true_false') {
     publicData = { options: ['True', 'False'] };
+  } else if (question.question_type === 'ordering') {
+    const items = Array.isArray(data.items) ? data.items.slice() : [];
+    if (securitySettings.randomizeOptions) {
+      for (let index = items.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [items[index], items[swapIndex]] = [items[swapIndex], items[index]];
+      }
+    }
+    publicData = { items };
+  } else if (question.question_type === 'essay') {
+    publicData = { maxLength: Number(data.maxLength) || 5000 };
   } else if (question.question_type === 'matching') {
     const pairs = Array.isArray(data.pairs) ? data.pairs : [];
     const rightOptions = pairs.map((pair) => pair.right);
-    for (let index = rightOptions.length - 1; index > 0; index -= 1) {
-      const swapIndex = Math.floor(Math.random() * (index + 1));
-      [rightOptions[index], rightOptions[swapIndex]] = [rightOptions[swapIndex], rightOptions[index]];
+    if (securitySettings.randomizeOptions) {
+      for (let index = rightOptions.length - 1; index > 0; index -= 1) {
+        const swapIndex = Math.floor(Math.random() * (index + 1));
+        [rightOptions[index], rightOptions[swapIndex]] = [rightOptions[swapIndex], rightOptions[index]];
+      }
     }
     publicData = {
       leftItems: pairs.map((pair) => pair.left),
