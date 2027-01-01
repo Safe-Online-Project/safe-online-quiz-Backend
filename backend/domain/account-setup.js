@@ -1,11 +1,30 @@
 const { createHash, randomBytes, randomUUID } = require('node:crypto');
 
-function getAppBaseUrl() {
-  return process.env.APP_URL || 'http://localhost:5501';
+function getFrontendBaseUrl() {
+  const configuredUrl = process.env.APP_URL ||
+    (process.env.NODE_ENV === 'production' ? '' : 'http://127.0.0.1:5501');
+  if (!configuredUrl) {
+    throw new Error('APP_URL must be set to the public HTTPS frontend origin in production.');
+  }
+
+  let url;
+  try {
+    url = new URL(configuredUrl);
+  } catch {
+    throw new Error('APP_URL must be a valid absolute URL.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('APP_URL must be an origin without credentials, path, query, or fragment.');
+  }
+  if (process.env.NODE_ENV === 'production' && url.protocol !== 'https:') {
+    throw new Error('APP_URL must use HTTPS in production.');
+  }
+  return url.origin;
 }
 
 function setupUrl(token) {
-  const link = new URL('/auth/set-new-password.html', getAppBaseUrl());
+  const link = new URL('/auth/set-new-password.html', getFrontendBaseUrl());
   link.searchParams.set('setup', token);
   return link.href;
 }
@@ -24,4 +43,4 @@ async function createSetupLink(connection, userId, adminId) {
   return setupUrl(token);
 }
 
-module.exports = { createSetupLink, getAppBaseUrl };
+module.exports = { createSetupLink, getFrontendBaseUrl };

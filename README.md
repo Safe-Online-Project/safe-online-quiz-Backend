@@ -1,10 +1,10 @@
 # Safe Online Quiz — សេចក្តីណែនាំដំឡើង និងប្រើប្រាស់
 
-Safe Online Quiz ជាប្រព័ន្ធប្រឡងតាមអ៊ីនធឺណិត មានតួនាទី **Admin, Teacher និង Student**។ គម្រោងនេះប្រើ HTML/CSS/JavaScript សម្រាប់ Frontend, Node.js/Express សម្រាប់ Backend និង MySQL សម្រាប់ Database។ ត្រូវបើកតាម Server របស់ Node.js មិនមែនបើកឯកសារ HTML ដោយផ្ទាល់ទេ។
+Safe Online Quiz ជាប្រព័ន្ធប្រឡងតាមអ៊ីនធឺណិត មានតួនាទី **Admin, Teacher និង Student**។ Frontend និង Backend ស្ថិតនៅក្នុង Repository ផ្សេងគ្នា៖ Frontend ប្រើ HTML/CSS/JavaScript, Backend ប្រើ Node.js/Express ហើយទិន្នន័យរក្សាទុកក្នុង MySQL។ កុំបើក HTML ដោយ `file://`; ត្រូវប្រើ Frontend server និង Backend API។
 
 ## ១. តម្រូវការមុនដំឡើង
 
-- Node.js 20 ឬថ្មីជាងនេះ
+- Node.js 24 LTS ឬថ្មីជាងនេះ (Docker production image ប្រើ Node 24)
 - MySQL 8 ឬកំណែដែលឆបគ្នា
 - Terminal / PowerShell
 
@@ -59,8 +59,9 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```env
 NODE_ENV=development
 PORT=3000
-APP_URL=http://localhost:5501
+APP_URL=http://127.0.0.1:5501
 SESSION_SECRET=PASTE_THE_RANDOM_VALUE_HERE
+CORS_ORIGINS=http://127.0.0.1:5501,http://localhost:5501
 
 MYSQL_HOST=127.0.0.1
 MYSQL_PORT=3306
@@ -71,21 +72,30 @@ MYSQL_SKIP_DATABASE_CREATE=true
 MYSQL_CONNECTION_LIMIT=10
 ```
 
+ពេល Frontend ដំណើរការតាម Vite នៅ `http://127.0.0.1:5501` សូមកំណត់ `APP_URL=http://127.0.0.1:5501` និង `CORS_ORIGINS=http://127.0.0.1:5501,http://localhost:5501`។ Vite proxy បញ្ជូន `/api` ទៅ Backend ដូច្នេះមិនចាំបាច់បើក CORS wildcard ឬបន្ថែម CORS headers ទេ; Backend ប្រើ origin list នេះសម្រាប់ CSRF Origin validation។
+
 កុំប្រើតម្លៃគំរូក្នុង `SESSION_SECRET` ឬ `MYSQL_PASSWORD`។ កុំផ្ញើឯកសារ `.env` ទៅអ្នកដទៃ ឬដាក់ក្នុង Git។
 
 នៅទំព័រ Sign In ការជ្រើស **Remember me for 30 days** នឹងរក្សា Session រហូតដល់ 30 ថ្ងៃ។ បើមិនជ្រើស Session មានសុពលភាព 8 ម៉ោង។ ប្រើជម្រើសនេះតែលើឧបករណ៍ផ្ទាល់ខ្លួន និងកុំប្ដូរ `SESSION_SECRET` បន្ទាប់ពីចូល ដើម្បីកុំឲ្យ Session ចាស់អស់សុពលភាព។
 
 ## ៤. ដំឡើង Dependencies និងរៀបចំ Database
 
-នៅក្នុងថត `backend` ដំណើរការ៖
+ពី Repository Root ដំឡើង Backend dependencies និងរៀបចំ Database៖
 
-```bash
-npm ci
-npm run db:migrate
-npm run db:create-admin
+```powershell
+npm.cmd run backend:install
+npm.cmd run db:migrate
 ```
 
 មុនពេល migrate លើ database ដែលមានទិន្នន័យ សូម backup database ជាមុន។ Migration បន្ថែមតារាងមុខវិជ្ជា/គ្រូ និងភ្ជាប់ Quiz ចាស់ទៅមុខវិជ្ជាដែលត្រូវគ្នា ដោយរក្សា Quiz និងសមាជិកសិស្សចាស់។ Quiz ដែលមិនមាន class នឹងត្រូវរក្សាទុក ប៉ុន្តែត្រូវចាត់តាំងទៅ class subject មុនគ្រូអាចគ្រប់គ្រងបាន។ ការដំណើរការ migrate ម្តងទៀតនឹងមិនបើក assignment ដែល Admin បានដកចេញឡើងវិញទេ។
+
+បន្ទាប់មកបង្កើត Admin ពីថត `backend`៖
+
+```powershell
+Set-Location backend
+npm.cmd run db:create-admin
+Set-Location ..
+```
 
 ពាក្យបញ្ជា `db:create-admin` នឹងសួរឈ្មោះ អ៊ីមែល និងពាក្យសម្ងាត់របស់ Admin។ ពាក្យសម្ងាត់ត្រូវមានយ៉ាងតិច ៨ តួអក្សរ និងមានអក្សរ និងលេខ។
 
@@ -93,13 +103,29 @@ npm run db:create-admin
 
 ## ៥. បើក Website
 
-នៅថត `backend` ដំណើរការ Backend API៖
+នៅ Repository Root ចាប់ផ្ដើម Backend៖
 
-```bash
-npm start
+```powershell
+npm.cmd start
 ```
 
-Backend ដំណើរការនៅ `http://localhost:3000`។ នៅ Frontend project ដាច់ដោយឡែក សូមបើក `frontend/index.html` ដោយប្រើ **Go Live** (ជាទូទៅ `http://localhost:5501`) ហើយបើកអាសយដ្ឋាននោះក្នុង Browser។ `APP_URL` ត្រូវកំណត់ទៅ Frontend origin ដូចគ្នា ដើម្បីឱ្យតំណកំណត់ពាក្យសម្ងាត់ និងតំណអញ្ជើញបើកទំព័រ Frontend ត្រឹមត្រូវ។
+ប្រើ `npm.cmd run dev` សម្រាប់ development mode និង `npm.cmd test` ដើម្បីរត់ Backend tests។ អាចប្រើ `npm.cmd run db:migrate` នៅ Root ដើម្បីហៅ migration script របស់ Backend។
+
+ពិនិត្យ Backend API នៅ៖
+
+```text
+http://127.0.0.1:3000/api/health
+```
+
+លទ្ធផលពេល Database ដំណើរការត្រឹមត្រូវគឺ `{"status":"ok"}`។
+
+### បើក Frontend នៅ Repository ផ្សេង
+
+1. បើក VS Code window ថ្មី ហើយជ្រើស **File → Open Folder** ទៅកាន់ Frontend Repository (ឧទាហរណ៍ `C:\Users\User\Desktop\safe-online-quiz`)។ កុំបើក Frontend ពី Backend Repository។
+2. បើក Terminal នៅ Frontend Repository ហើយរត់ `npm.cmd start`។ Vite បើក Frontend នៅ `http://127.0.0.1:5501` និង proxy `/api` ទៅ Backend នៅ port `3000`។
+3. ទុក Backend Server ឱ្យដំណើរការនៅ Terminal មួយទៀត ដោយប្រើ `npm.cmd start` ពី Backend Repository Root។
+
+**ចំណាំ API:** Frontend ប្រើ relative `/api/*` URLs និង session cookies។ Vite proxy គឺសម្រាប់ development ប៉ុណ្ណោះ។ នៅ Production ត្រូវបញ្ជូន Frontend និង `/api/*` តាម same-origin domain ដោយ reverse proxy; `CORS_ORIGINS` មិនបង្កើត CORS response headers ទេ។
 
 ## ៦. របៀបចាប់ផ្ដើមប្រើប្រាស់
 
@@ -115,11 +141,11 @@ Backend ដំណើរការនៅ `http://localhost:3000`។ នៅ Fronten
 
 Platform Owner អាចបង្កើត School workspace បញ្ចូល Admin ដំបូង បន្ថែម ឬដក Admin បន្ថែម និងប្ដូរឈ្មោះសាលា។ Admin សាលានីមួយៗគ្រប់គ្រងតែសាលារបស់ខ្លួន។ Platform Owner មើលតែព័ត៌មានសាលា និងគណនី Admin ប៉ុណ្ណោះ—មិនអាចមើលឈ្មោះសិស្ស សំណួរ Quiz ការដាក់ស្នើ ឬពិន្ទុទេ។ តំណកំណត់ Password របស់ Admin សាលាថ្មីប្រើបានម្តង និងផុតកំណត់ក្នុង ៧ ថ្ងៃ; ចែករំលែកតំណនោះដោយសុវត្ថិភាព។
 
-## ដាក់ Website លើ Railway
+## Deploy Backend លើ Railway
 
-គម្រោងនេះប្រើ Node.js និង MySQL។ `Dockerfile` នៅថតដើមបង្កើត Web service ហើយ `.dockerignore` ការពារ `.env` និង `node_modules` មិនឱ្យចូលក្នុង image។
+Backend និង Frontend ជា Repository ដាច់ពីគ្នា។ `Dockerfile` នៅថតដើមបង្កើត Backend API image ប៉ុណ្ណោះ; វាមិនមានឯកសារ Frontend ទេ។ ដាក់ Frontend ដាច់ដោយឡែក ហើយកំណត់ reverse proxy លើ domain ដូចគ្នាឱ្យបញ្ជូន `/api/*` ទៅ Backend ដើម្បីឱ្យ session cookie និង API ដំណើរការ។
 
-1. បង្កើត Railway Project ហើយបន្ថែម MySQL service និង Web service ពី project នេះ។ Deploy ពីថតដើមរបស់ project ដើម្បីឱ្យ Dockerfile អាចចូលប្រើទាំង `backend` និង `frontend`។
+1. បង្កើត Railway Project ហើយបន្ថែម MySQL service និង Backend service ពី Repository នេះ។ Deploy ពីថតដើម ដោយប្រើ `Dockerfile`។
 2. នៅ Web service បន្ថែម Variables ដូចខាងក្រោម។ បើ MySQL service មិនមានឈ្មោះ `MySQL` សូមប្ដូរឈ្មោះក្នុង reference ឱ្យត្រូវនឹងឈ្មោះ service ពិត។
 
    ```text
@@ -131,10 +157,10 @@ Platform Owner អាចបង្កើត School workspace បញ្ចូល A
    MYSQL_DATABASE=${{MySQL.MYSQLDATABASE}}
    MYSQL_SKIP_DATABASE_CREATE=true
    SESSION_SECRET=<random secret of at least 32 characters>
-   APP_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}
+   APP_URL=https://<public-frontend-domain>
    ```
 
-   បង្កើត `SESSION_SECRET` ដោយប្រើ `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` រួចដាក់តម្លៃទៅក្នុង Railway Variables ដោយផ្ទាល់។ កុំ commit ឬផ្ញើ secret ក្នុង chat។ បើប្រើ custom domain សូមកំណត់ `APP_URL` ជា `https://` និង domain នោះ។
+   បង្កើត `SESSION_SECRET` ដោយប្រើ `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` រួចដាក់តម្លៃទៅក្នុង Railway Variables ដោយផ្ទាល់។ កុំ commit ឬផ្ញើ secret ក្នុង chat។ `APP_URL` ត្រូវជា HTTPS origin របស់ Frontend (គ្មាន path/query) ព្រោះ setup និង invitation links នាំទៅ Frontend។
 3. បើក Networking របស់ Web service ហើយបង្កើត public domain។ កំណត់ Health Check Path ជា `/api/health` ហើយបើក HTTPS។
 4. ក្នុង Windows PowerShell ដំឡើង និងចូល Railway CLI។ នៅថតដើមរបស់ project ភ្ជាប់ទៅ Project និង Web service រួច Deploy៖
 
@@ -189,7 +215,7 @@ SMTP_FROM=SafeQuiz <noreply@your-school.edu>
 
 ប្រើតម្លៃ SMTP ពិតពីអ្នកផ្តល់សេវាអ៊ីមែលរបស់សាលា។ កុំប្រើពាក្យសម្ងាត់អ៊ីមែលផ្ទាល់ខ្លួន ប្រសិនបើអ្នកផ្តល់សេវាតម្រូវឱ្យប្រើ App Password ឬ SMTP credential ដាច់ដោយឡែក។
 
-**សំខាន់អំពី `APP_URL`:** វាត្រូវជាអាសយដ្ឋាន Frontend ដែលអ្នកប្រើអាចបើកបាន។ ក្នុងការអភិវឌ្ឍន៍មូលដ្ឋាន ប្រើ `http://localhost:5501` ប្រសិនបើ Live Server ដំណើរការនៅ port 5501។ សម្រាប់ការប្រើប្រាស់ពិត សូមកំណត់វាទៅ Frontend domain ដែលមាន HTTPS ឬអាសយដ្ឋានបណ្ដាញក្នុងសាលាដែលអ្នកប្រើអាចចូលដល់បាន។
+**សំខាន់អំពី `APP_URL`:** វាត្រូវជាអាសយដ្ឋានដែលសិស្សអាចបើកបាន។ `http://localhost:3000` ដំណើរការតែលើកុំព្យូទ័រដែលកំពុងរត់ Server ប៉ុណ្ណោះ។ សិស្សដែលបើកអ៊ីមែលនៅលើកុំព្យូទ័រផ្សេងនឹងមិនអាចប្រើ `localhost` របស់គ្រូបានទេ។ សម្រាប់ការប្រើប្រាស់ពិត សូមដាក់ Website លើ Server/Hosting ដែលមាន Domain និង HTTPS ឬប្រើអាសយដ្ឋានបណ្ដាញក្នុងសាលាដែលសិស្សអាចចូលដល់បាន។
 
 តំណកំណត់ពាក្យសម្ងាត់សម្រាប់គណនីដែល Admin បង្កើត ត្រូវបានបង្ហាញក្នុង Dashboard ដើម្បីចម្លង និងចែករំលែកដោយដៃ។
 
@@ -214,19 +240,9 @@ npm test
 ## ១១. រចនាសម្ព័ន្ធថត
 
 ```text
-Safe_Online_Quiz_Fixed/
+safe-online-quiz-Backend/
 ├── README.md
-├── .gitignore
-├── frontend/
-│   ├── index.html
-│   ├── dashboard.html
-│   ├── teacher-dashboard.html
-│   ├── admin-dashboard.html
-│   ├── auth/
-│   ├── join-class.html
-│   ├── css/
-│   ├── js/
-│   └── assets/
+├── package.json
 └── backend/
     ├── .env.example
     ├── package.json
@@ -237,6 +253,15 @@ Safe_Online_Quiz_Fixed/
     ├── domain/
     ├── scripts/
     └── test/
+
+safe-online-quiz/                  (separate Frontend Repository)
+├── .vscode/settings.json
+└── frontend/
+    ├── index.html
+    ├── auth/
+    ├── css/
+    ├── js/
+    └── assets/
 ```
 
 ## 12. Secure Exam Mode

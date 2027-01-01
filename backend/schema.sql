@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS users (
   name VARCHAR(120) NOT NULL,
   email VARCHAR(254) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NULL,
+  avatar_data MEDIUMTEXT NULL,
   session_version BIGINT UNSIGNED NOT NULL DEFAULT 0,
   role ENUM('student', 'teacher', 'admin') NOT NULL,
   status ENUM('pending_setup', 'active', 'inactive') NOT NULL DEFAULT 'pending_setup',
@@ -66,7 +67,7 @@ CREATE TABLE IF NOT EXISTS classes (
   id CHAR(36) PRIMARY KEY,
   school_id CHAR(36) NOT NULL,
   name VARCHAR(120) NOT NULL,
-  subject VARCHAR(120) NULL,
+  subject VARCHAR(120) NOT NULL,
   grade_level VARCHAR(40) NULL,
   academic_year VARCHAR(20) NOT NULL,
   status ENUM('active', 'inactive') NOT NULL DEFAULT 'active',
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS classes (
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_classes_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE RESTRICT,
-  CONSTRAINT fk_classes_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT
+  CONSTRAINT fk_classes_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+  INDEX idx_classes_school_status (school_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS class_memberships (
@@ -167,7 +169,8 @@ CREATE TABLE IF NOT EXISTS quizzes (
   CONSTRAINT fk_quizzes_class_subject FOREIGN KEY (class_subject_id) REFERENCES class_subjects(id) ON DELETE SET NULL,
   INDEX idx_quizzes_class_status (class_id, status),
   INDEX idx_quizzes_class_subject (class_subject_id),
-  INDEX idx_quizzes_owner (owner_id)
+  INDEX idx_quizzes_owner (owner_id),
+  INDEX idx_quizzes_school_status (school_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS quiz_questions (
@@ -196,7 +199,8 @@ CREATE TABLE IF NOT EXISTS quiz_attempts (
   CONSTRAINT fk_attempt_quiz FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE,
   CONSTRAINT fk_attempt_student FOREIGN KEY (student_id) REFERENCES users(id) ON DELETE CASCADE,
   INDEX idx_attempt_student_quiz (student_id, quiz_id, status),
-  INDEX idx_attempt_quiz (quiz_id, status)
+  INDEX idx_attempt_quiz (quiz_id, status),
+  INDEX idx_attempt_status_started (status, started_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS attempt_answers (
@@ -294,6 +298,22 @@ CREATE TABLE IF NOT EXISTS announcements (
   CONSTRAINT fk_announcement_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
   CONSTRAINT fk_announcement_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
   INDEX idx_announcement_school_created (school_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_notifications (
+  id CHAR(36) PRIMARY KEY,
+  school_id CHAR(36) NOT NULL,
+  user_id CHAR(36) NOT NULL,
+  type VARCHAR(40) NOT NULL,
+  title VARCHAR(180) NOT NULL,
+  body VARCHAR(500) NOT NULL,
+  dedupe_key VARCHAR(255) NOT NULL,
+  read_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_user_notification_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_user_notification_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_user_notification_event (user_id, dedupe_key),
+  INDEX idx_user_notification_unread (user_id, school_id, read_at, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS activity_logs (

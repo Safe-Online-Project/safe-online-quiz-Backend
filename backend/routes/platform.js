@@ -185,35 +185,6 @@ router.post('/schools/:schoolId/admins', asyncRoute(async (req, res) => {
   res.status(201).json({ administrator });
 }));
 
-router.post('/schools/:schoolId/admins/:userId/setup-link', asyncRoute(async (req, res) => {
-  const connection = await pool.getConnection();
-  let setupUrl;
-  try {
-    await connection.beginTransaction();
-    const [users] = await connection.execute(
-      `SELECT u.id, u.status, u.password_hash
-         FROM users u
-         JOIN school_memberships sm ON sm.user_id = u.id
-        WHERE u.id = ? AND sm.school_id = ? AND sm.role = 'admin' AND sm.status = 'active'
-        LIMIT 1 FOR UPDATE`,
-      [req.params.userId, req.params.schoolId]
-    );
-    const user = users[0];
-    if (!user) throw new HttpError(404, 'School administrator not found.');
-    if (user.status !== 'pending_setup' && user.password_hash) {
-      throw new HttpError(409, 'This administrator already has a password and can sign in directly.');
-    }
-    setupUrl = await createSetupLink(connection, user.id, req.session.account.id);
-    await connection.commit();
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
-  res.json({ setupUrl });
-}));
-
 router.delete('/schools/:schoolId/admins/:userId', asyncRoute(async (req, res) => {
   const connection = await pool.getConnection();
   try {

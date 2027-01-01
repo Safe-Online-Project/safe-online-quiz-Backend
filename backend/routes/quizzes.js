@@ -3,9 +3,17 @@ const { randomUUID } = require('node:crypto');
 const { pool } = require('../db');
 const { HttpError, asyncRoute, requireRole } = require('../middleware');
 const { calculateScore, publicQuestion } = require('../domain/scoring');
+const { resolveExamDurationMinutes } = require('../domain/exam-duration');
 const { requiredText } = require('../validation');
 const { canManageClassSubject, requireClassSubjectAccess } = require('../domain/class-subjects');
 const { getEffectiveSettings, verifySebConfigRequest } = require('../domain/exam-security');
+const {
+  notifySchoolAdmins,
+  notifyQuizPublished,
+  notifyQuizSubmission,
+  notifyResultReady,
+  notifyWithoutBlocking
+} = require('../domain/notifications');
 
 function parseStoredJson(value, fallback = null) {
   if (typeof value !== 'string') return value ?? fallback;
@@ -283,10 +291,24 @@ router.get('/', asyncRoute(async (req, res) => {
 
 router.get('/results', asyncRoute(async (req, res) => {
   let sql = `SELECT a.id, a.quiz_id, a.student_id, a.status, a.started_at, a.submitted_at, a.score, a.max_score,
+                    CASE
+                      WHEN a.started_at > a.submitted_at THEN
+                        TIMESTAMPDIFF(SECOND,
+                          CONVERT_TZ(a.started_at, @@session.time_zone, '+00:00'),
+                          a.submitted_at)
+                      ELSE TIMESTAMPDIFF(SECOND, a.started_at, a.submitted_at)
+                    END AS duration_seconds,
+                    es.status AS exam_session_status,
+                    EXISTS (
+                      SELECT 1 FROM exam_violations ev
+                       WHERE ev.session_id = es.id
+                         AND ev.violation_type = 'fullscreen_exit' AND ev.is_violation = 1
+                    ) AS fullscreen_exit_submitted,
                     q.title, COALESCE(cs.subject_name, q.subject) AS subject,
                     u.name AS student_name, u.email AS student_email
                FROM quiz_attempts a
                JOIN quizzes q ON q.id = a.quiz_id
+               LEFT JOIN exam_sessions es ON es.attempt_id = a.id
                LEFT JOIN class_subjects cs ON cs.id = q.class_subject_id
                JOIN users u ON u.id = a.student_id`;
   const values = [req.authenticatedUser.schoolId];
@@ -354,6 +376,21 @@ router.post('/', requireRole('teacher', 'admin'), asyncRoute(async (req, res) =>
   } finally {
     connection.release();
   }
+  await notifyWithoutBlocking('quiz creation', async () => {
+    await notifySchoolAdmins(pool, req.authenticatedUser.schoolId, req.session.account.id, {
+      title: 'A quiz was created',
+      body: `${title} was added to the school workspace.`,
+      dedupeKey: `workspace-quiz-created:${quizId}`
+    });
+    if (status !== 'draft') {
+      await notifyQuizPublished(pool, {
+        schoolId: req.authenticatedUser.schoolId,
+        quizId,
+        classId: classSubject.class_id,
+        title
+      });
+    }
+  });
   res.status(201).json({
     id: quizId, title, subject, class_id: classSubject.class_id,
     class_subject_id: classSubject.id, status, questionCount: questions.length
@@ -506,6 +543,21 @@ router.put('/:id', requireRole('teacher', 'admin'), asyncRoute(async (req, res) 
   } finally {
     connection.release();
   }
+  await notifyWithoutBlocking('quiz update', async () => {
+    await notifySchoolAdmins(pool, req.authenticatedUser.schoolId, req.session.account.id, {
+      title: 'A quiz was updated',
+      body: `${title} was updated in the school workspace.`,
+      dedupeKey: `workspace-quiz-updated:${quiz.id}:${randomUUID()}`
+    });
+    if (quiz.status === 'draft' && status !== 'draft') {
+      await notifyQuizPublished(pool, {
+        schoolId: req.authenticatedUser.schoolId,
+        quizId: quiz.id,
+        classId: classSubject.class_id,
+        title
+      });
+    }
+  });
   res.json({ ok: true, id: quiz.id });
 }));
 
@@ -563,11 +615,16 @@ router.post('/:id/attempts', requireRole('student'), asyncRoute(async (req, res)
       [quiz.id, req.session.account.id]
     );
     if (activeAttempts.length) {
-      const resumedDuration = Number(activeAttempts[0].duration_minutes) || Number(initialSettings.examDurationMinutes) || Number(currentQuiz.duration_minutes);
+      const resumedDuration = resolveExamDurationMinutes(
+        activeAttempts[0].duration_minutes,
+        initialSettings.examDurationMinutes,
+        currentQuiz.duration_minutes
+      );
       response = {
         attemptId: activeAttempts[0].id,
         startedAt: activeAttempts[0].started_at,
         durationMinutes: resumedDuration,
+        quizDurationMinutes: Number(currentQuiz.duration_minutes),
         endAt: currentQuiz.end_at,
         resumed: true
       };
@@ -578,6 +635,21 @@ router.post('/:id/attempts', requireRole('student'), asyncRoute(async (req, res)
         [randomUUID(), resumedDuration, activeAttempts[0].id]
       );
     } else {
+      const [fullscreenSubmissions] = await connection.execute(
+        `SELECT 1
+           FROM exam_sessions es
+           JOIN exam_violations ev ON ev.session_id = es.id
+          WHERE es.quiz_id = ? AND es.student_id = ?
+            AND es.status = 'auto_submitted'
+            AND ev.violation_type = 'fullscreen_exit' AND ev.is_violation = 1
+          LIMIT 1
+          FOR UPDATE`,
+        [quiz.id, req.session.account.id]
+      );
+      if (fullscreenSubmissions.length) {
+        throw new HttpError(409, 'This quiz was automatically submitted after fullscreen was exited. You cannot retake it.');
+      }
+
       const now = Date.now();
       if (!['available', 'upcoming'].includes(currentQuiz.status) ||
           (currentQuiz.start_at && new Date(currentQuiz.start_at).getTime() > now) ||
@@ -590,20 +662,27 @@ router.post('/:id/attempts', requireRole('student'), asyncRoute(async (req, res)
       );
       if (Number(attempts[0].count) >= currentQuiz.max_attempts) throw new HttpError(409, 'You have used all allowed attempts for this quiz.');
       const attemptId = randomUUID();
-      const effectiveDuration = Number(initialSettings.examDurationMinutes) || Number(currentQuiz.duration_minutes);
+      const effectiveDuration = resolveExamDurationMinutes(
+        null,
+        initialSettings.examDurationMinutes,
+        currentQuiz.duration_minutes
+      );
       await connection.execute(
-        'INSERT INTO quiz_attempts (id, quiz_id, student_id) VALUES (?, ?, ?)',
+        'INSERT INTO quiz_attempts (id, quiz_id, student_id, started_at) VALUES (?, ?, ?, UTC_TIMESTAMP())',
         [attemptId, quiz.id, req.session.account.id]
       );
       await connection.execute(
-        'INSERT INTO exam_sessions (id, attempt_id, student_id, quiz_id, duration_minutes) VALUES (?, ?, ?, ?, ?)',
-        [randomUUID(), attemptId, req.session.account.id, quiz.id, effectiveDuration]
+        `INSERT INTO exam_sessions (id, attempt_id, student_id, quiz_id, started_at, duration_minutes)
+         SELECT ?, a.id, a.student_id, a.quiz_id, a.started_at, ?
+           FROM quiz_attempts a WHERE a.id = ?`,
+        [randomUUID(), effectiveDuration, attemptId]
       );
       const [createdAttempts] = await connection.execute('SELECT started_at FROM quiz_attempts WHERE id = ?', [attemptId]);
       response = {
         attemptId,
         startedAt: createdAttempts[0].started_at,
         durationMinutes: effectiveDuration,
+        quizDurationMinutes: Number(currentQuiz.duration_minutes),
         endAt: currentQuiz.end_at,
         resumed: false
       };
@@ -689,7 +768,7 @@ router.put('/attempts/:id/grade', requireRole('teacher', 'admin'), asyncRoute(as
   try {
     await connection.beginTransaction();
     const [attemptRows] = await connection.execute(
-      `SELECT a.id, a.quiz_id, a.status, q.school_id
+      `SELECT a.id, a.quiz_id, a.student_id, a.status, q.school_id, q.title AS quiz_title
          FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id
         WHERE a.id = ? AND q.school_id = ? FOR UPDATE`,
       [req.params.id, req.authenticatedUser.schoolId]
@@ -754,6 +833,14 @@ router.put('/attempts/:id/grade', requireRole('teacher', 'admin'), asyncRoute(as
       [score, maximum, pendingReview ? 1 : 0, attempt.id]
     );
     await connection.commit();
+    if (!pendingReview) {
+      await notifyWithoutBlocking('quiz result', () => notifyResultReady(pool, {
+        schoolId: attempt.school_id,
+        studentId: attempt.student_id,
+        attemptId: attempt.id,
+        quizTitle: attempt.quiz_title
+      }));
+    }
     result = { attemptId: attempt.id, score, maximum, manualReviewNeeded: pendingReview, percentage: maximum ? Math.round(score / maximum * 100) : 0 };
   } catch (error) {
     await connection.rollback();
@@ -770,8 +857,11 @@ router.post('/attempts/:id/submit', requireRole('student'), asyncRoute(async (re
   try {
     await connection.beginTransaction();
     const [attemptRows] = await connection.execute(
-      `SELECT a.id, a.quiz_id, a.status, a.started_at, COALESCE(es.duration_minutes, q.duration_minutes) AS duration_minutes, q.end_at, es.id AS session_id
+      `SELECT a.id, a.quiz_id, a.student_id, a.status, a.started_at, a.score, a.max_score, a.manual_review_needed,
+              COALESCE(es.duration_minutes, q.duration_minutes) AS duration_minutes, q.end_at, es.id AS session_id,
+              q.title AS quiz_title, q.school_id, u.name AS student_name
          FROM quiz_attempts a JOIN quizzes q ON q.id = a.quiz_id
+         JOIN users u ON u.id = a.student_id
          LEFT JOIN exam_sessions es ON es.attempt_id = a.id
         WHERE a.id = ? AND a.student_id = ? AND q.school_id = ?
         FOR UPDATE`,
@@ -779,47 +869,77 @@ router.post('/attempts/:id/submit', requireRole('student'), asyncRoute(async (re
     );
     const attempt = attemptRows[0];
     if (!attempt) throw new HttpError(404, 'Quiz attempt not found.');
-    if (attempt.status !== 'in_progress') throw new HttpError(409, 'This quiz attempt is already closed.');
-    const securitySettings = await getEffectiveSettings(connection, req.authenticatedUser.schoolId, attempt.quiz_id);
-    if (securitySettings.requireSeb && !verifySebConfigRequest(req, securitySettings)) {
-      throw new HttpError(403, 'This quiz requires the configured Safe Exam Browser. Open the exam using its approved SEB configuration.');
-    }
-    const durationDeadline = new Date(attempt.started_at).getTime() + attempt.duration_minutes * 60000;
-    const scheduleDeadline = attempt.end_at ? new Date(attempt.end_at).getTime() : Number.POSITIVE_INFINITY;
-    const expired = Date.now() > Math.min(durationDeadline, scheduleDeadline);
+    if (attempt.status === 'expired') {
+      const score = Number(attempt.score) || 0;
+      const maximum = Number(attempt.max_score) || 0;
+      result = {
+        attemptId: attempt.id,
+        status: 'expired',
+        score,
+        maximum,
+        manualReviewNeeded: Boolean(attempt.manual_review_needed),
+        percentage: maximum ? Math.round(score / maximum * 100) : 0
+      };
+      await connection.commit();
+    } else {
+      if (attempt.status !== 'in_progress') throw new HttpError(409, 'This quiz attempt is already closed.');
+      const securitySettings = await getEffectiveSettings(connection, req.authenticatedUser.schoolId, attempt.quiz_id);
+      if (securitySettings.requireSeb && !verifySebConfigRequest(req, securitySettings)) {
+        throw new HttpError(403, 'This quiz requires the configured Safe Exam Browser. Open the exam using its approved SEB configuration.');
+      }
+      const durationDeadline = new Date(attempt.started_at).getTime() + attempt.duration_minutes * 60000;
+      const scheduleDeadline = attempt.end_at ? new Date(attempt.end_at).getTime() : Number.POSITIVE_INFINITY;
+      const expired = Date.now() > Math.min(durationDeadline, scheduleDeadline);
 
-    const [questions] = await connection.execute(
-      'SELECT id, question_type, prompt, question_data, points, position FROM quiz_questions WHERE quiz_id = ? ORDER BY position',
-      [attempt.quiz_id]
-    );
-    const [answers] = await connection.execute(
-      'SELECT question_id, response FROM attempt_answers WHERE attempt_id = ?',
-      [attempt.id]
-    );
-    const responses = Object.fromEntries(answers.map((answer) => [
-      answer.question_id,
-      answer.response
-    ]));
-    const preparedQuestions = questions.map((question) => ({
-      ...question,
-      question_data: typeof question.question_data === 'string' ? JSON.parse(question.question_data) : question.question_data
-    }));
-    const { score, maximum } = calculateScore(preparedQuestions, responses);
-    const manualReviewNeeded = hasEssayResponse(preparedQuestions, responses);
-    const status = expired ? 'expired' : 'submitted';
-    await connection.execute(
-      `UPDATE quiz_attempts
-          SET status = ?, submitted_at = UTC_TIMESTAMP(), score = ?, max_score = ?, manual_review_needed = ?
-        WHERE id = ? AND status = 'in_progress'`,
-      [status, score, maximum, manualReviewNeeded ? 1 : 0, attempt.id]
-    );
-    await connection.execute(
-      `UPDATE exam_sessions SET status = ?, submitted_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP()
-        WHERE attempt_id = ? AND status = 'in_progress'`,
-      [status === 'expired' ? 'expired' : 'submitted', attempt.id]
-    );
-    await connection.commit();
-    result = { attemptId: attempt.id, status, score, maximum, manualReviewNeeded, percentage: maximum ? Math.round(score / maximum * 100) : 0 };
+      const [questions] = await connection.execute(
+        'SELECT id, question_type, prompt, question_data, points, position FROM quiz_questions WHERE quiz_id = ? ORDER BY position',
+        [attempt.quiz_id]
+      );
+      const [answers] = await connection.execute(
+        'SELECT question_id, response FROM attempt_answers WHERE attempt_id = ?',
+        [attempt.id]
+      );
+      const responses = Object.fromEntries(answers.map((answer) => [
+        answer.question_id,
+        answer.response
+      ]));
+      const preparedQuestions = questions.map((question) => ({
+        ...question,
+        question_data: typeof question.question_data === 'string' ? JSON.parse(question.question_data) : question.question_data
+      }));
+      const { score, maximum } = calculateScore(preparedQuestions, responses);
+      const manualReviewNeeded = hasEssayResponse(preparedQuestions, responses);
+      const status = expired ? 'expired' : 'submitted';
+      await connection.execute(
+        `UPDATE quiz_attempts
+            SET status = ?, submitted_at = UTC_TIMESTAMP(), score = ?, max_score = ?, manual_review_needed = ?
+          WHERE id = ? AND status = 'in_progress'`,
+        [status, score, maximum, manualReviewNeeded ? 1 : 0, attempt.id]
+      );
+      await connection.execute(
+        `UPDATE exam_sessions SET status = ?, submitted_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP()
+          WHERE attempt_id = ? AND status = 'in_progress'`,
+        [status === 'expired' ? 'expired' : 'submitted', attempt.id]
+      );
+      await connection.commit();
+      await notifyWithoutBlocking('quiz submission', async () => {
+        await notifyQuizSubmission(pool, {
+          attemptId: attempt.id,
+          schoolId: attempt.school_id,
+          studentName: attempt.student_name,
+          quizTitle: attempt.quiz_title
+        });
+        if (!manualReviewNeeded) {
+          await notifyResultReady(pool, {
+            schoolId: attempt.school_id,
+            studentId: attempt.student_id,
+            attemptId: attempt.id,
+            quizTitle: attempt.quiz_title
+          });
+        }
+      });
+      result = { attemptId: attempt.id, status, score, maximum, manualReviewNeeded, percentage: maximum ? Math.round(score / maximum * 100) : 0 };
+    }
   } catch (error) {
     await connection.rollback();
     throw error;

@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { pool } = require('../db');
 const { HttpError, asyncRoute, requireRole } = require('../middleware');
 const { requiredText } = require('../validation');
+const { createNotifications, notifyWithoutBlocking } = require('../domain/notifications');
 
 const router = Router();
 router.use(requireRole('student', 'teacher', 'admin'));
@@ -28,10 +29,35 @@ router.post('/', requireRole('admin', 'teacher'), asyncRoute(async (req, res) =>
   if (titleError) throw new HttpError(400, titleError);
   if (bodyError) throw new HttpError(400, bodyError);
   const id = randomUUID();
-  await pool.execute(
-    'INSERT INTO announcements (id, school_id, created_by, title, body) VALUES (?, ?, ?, ?, ?)',
-    [id, req.authenticatedUser.schoolId, req.session.account.id, title, body]
-  );
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.execute(
+      'INSERT INTO announcements (id, school_id, created_by, title, body) VALUES (?, ?, ?, ?, ?)',
+      [id, req.authenticatedUser.schoolId, req.session.account.id, title, body]
+    );
+    await connection.commit();
+    await notifyWithoutBlocking('announcement', async () => {
+      const [members] = await connection.execute(
+        `SELECT user_id FROM school_memberships
+          WHERE school_id = ? AND status = 'active' AND user_id != ?`,
+        [req.authenticatedUser.schoolId, req.session.account.id]
+      );
+      await createNotifications(connection, {
+        schoolId: req.authenticatedUser.schoolId,
+        userIds: members.map((member) => member.user_id),
+        type: 'announcement',
+        title,
+        body,
+        dedupeKey: `announcement:${id}`
+      });
+    });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
   res.status(201).json({
     announcement: {
       id,

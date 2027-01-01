@@ -9,7 +9,8 @@ test('submits attempts with JSON string answers already decoded by MySQL', async
   const originalGetConnection = pool.getConnection;
   let updatedAttempt;
   let updatedSession;
-  pool.execute = async (sql) => {
+  const notificationTypes = [];
+  pool.execute = async (sql, values) => {
     if (sql.includes('FROM users u') && sql.includes('platform_admins')) {
       return [[{
         id: 'student-1',
@@ -22,6 +23,11 @@ test('submits attempts with JSON string answers already decoded by MySQL', async
         is_platform_admin: 0
       }]];
     }
+    if (sql.includes('SELECT DISTINCT cst.teacher_id')) return [[{ user_id: 'teacher-1' }]];
+    if (sql.includes('INSERT IGNORE INTO user_notifications')) {
+      notificationTypes.push(...values.filter((_, index) => index % 7 === 3));
+      return [{ affectedRows: 1 }];
+    }
     throw new Error(`Unexpected pool query in quiz-submit test: ${sql}`);
   };
   const connection = {
@@ -30,14 +36,18 @@ test('submits attempts with JSON string answers already decoded by MySQL', async
     async rollback() {},
     release() {},
     async execute(sql, values) {
-      if (sql.includes('SELECT a.id, a.quiz_id, a.status, a.started_at')) {
+      if (sql.includes('SELECT a.id, a.quiz_id, a.student_id, a.status, a.started_at')) {
         return [[{
           id: 'attempt-1',
           quiz_id: 'quiz-1',
+          student_id: 'student-1',
           status: 'in_progress',
           started_at: new Date(Date.now() - 1000),
           duration_minutes: 60,
-          end_at: null
+          end_at: null,
+          quiz_title: 'Quiz',
+          school_id: 'school-1',
+          student_name: 'Student'
         }]];
       }
       if (sql.includes('INSERT INTO exam_security_settings')) return [{ affectedRows: 1 }];
@@ -61,6 +71,11 @@ test('submits attempts with JSON string answers already decoded by MySQL', async
       }
       if (sql.includes('UPDATE exam_sessions')) {
         updatedSession = { sql, values };
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('SELECT DISTINCT cst.teacher_id')) return [[{ user_id: 'teacher-1' }]];
+      if (sql.includes('INSERT IGNORE INTO user_notifications')) {
+        notificationTypes.push(...values.filter((_, index) => index % 7 === 3));
         return [{ affectedRows: 1 }];
       }
       throw new Error(`Unexpected connection query in quiz-submit test: ${sql}`);
@@ -104,4 +119,5 @@ test('submits attempts with JSON string answers already decoded by MySQL', async
   assert.ok(updatedAttempt);
   assert.ok(updatedSession);
   assert.deepEqual(updatedAttempt.values, ['submitted', 2, 2, 0, 'attempt-1']);
+  assert.deepEqual(notificationTypes, ['submission', 'result_ready']);
 });

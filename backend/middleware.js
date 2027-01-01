@@ -65,17 +65,7 @@ function requireAuth(req, res, next) {
 function requireRole(...roles) {
   return (req, res, next) => authenticatedUser(req, res)
     .then((user) => {
-      if (!roles.includes(user.role)) {
-        console.warn(JSON.stringify({
-          event: 'authorization_denied',
-          userId: user.id,
-          role: user.role,
-          requiredRoles: roles,
-          method: req.method,
-          path: `${req.baseUrl}${req.path}`
-        }));
-        throw new HttpError(403, 'You do not have permission to perform this action.');
-      }
+      if (!roles.includes(user.role)) throw new HttpError(403, 'You do not have permission to perform this action.');
       next();
     })
     .catch(next);

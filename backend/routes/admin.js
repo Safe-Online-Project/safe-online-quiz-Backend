@@ -6,6 +6,7 @@ const { HttpError, asyncRoute, requireRole } = require('../middleware');
 const { isValidEmail, normalizeEmail, requiredText } = require('../validation');
 const { groupClassSubjectRows, normalizeSubjectName } = require('../domain/class-subjects');
 const { createSetupLink } = require('../domain/account-setup');
+const { notifySchoolAdmins, notifyWithoutBlocking } = require('../domain/notifications');
 
 const router = Router();
 
@@ -212,6 +213,16 @@ async function createInvitedAccount(req, res, requestedRole) {
       [req.session.account.id, `${requestedRole}_invited`, JSON.stringify({ accountId: teacherId, email })]
     );
     await connection.commit();
+    await notifyWithoutBlocking('account invitation', () => notifySchoolAdmins(
+      connection,
+      req.authenticatedUser.schoolId,
+      req.session.account.id,
+      {
+        title: 'A new account was invited',
+        body: `${name} was invited as a ${requestedRole}.`,
+        dedupeKey: `workspace-account-invited:${teacherId}`
+      }
+    ));
     res.status(201).json({
       user: { id: teacherId, name, email, role: requestedRole, status: 'pending_setup', className },
       setupUrl: invitationUrl,
@@ -307,6 +318,16 @@ router.patch('/users/:id', asyncRoute(async (req, res) => {
       [accountRole, req.params.id, req.authenticatedUser.schoolId]
     );
     await connection.commit();
+    await notifyWithoutBlocking('account update', () => notifySchoolAdmins(
+      connection,
+      req.authenticatedUser.schoolId,
+      req.session.account.id,
+      {
+        title: 'A user account was updated',
+        body: `${name}'s account details or role changed.`,
+        dedupeKey: `workspace-account-updated:${req.params.id}:${randomUUID()}`
+      }
+    ));
   } catch (error) {
     await connection.rollback();
     throw error;
@@ -326,18 +347,40 @@ router.patch('/users/:id/status', asyncRoute(async (req, res) => {
   const status = req.body.status;
   if (!['active', 'inactive'].includes(status)) throw new HttpError(400, 'Status must be active or inactive.');
   if (req.params.id === req.session.account.id) throw new HttpError(400, 'You cannot change your own account status.');
-  const [result] = await pool.execute(
-    'UPDATE school_memberships SET status = ? WHERE school_id = ? AND user_id = ? AND role != ?',
-    [status, req.authenticatedUser.schoolId, req.params.id, 'admin']
-  );
-  if (!result.affectedRows) throw new HttpError(404, 'User account not found or cannot be changed.');
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [result] = await connection.execute(
+      'UPDATE school_memberships SET status = ? WHERE school_id = ? AND user_id = ? AND role != ?',
+      [status, req.authenticatedUser.schoolId, req.params.id, 'admin']
+    );
+    if (!result.affectedRows) throw new HttpError(404, 'User account not found or cannot be changed.');
+    await connection.commit();
+    await notifyWithoutBlocking('account status change', () => notifySchoolAdmins(
+      connection,
+      req.authenticatedUser.schoolId,
+      req.session.account.id,
+      {
+        title: 'A user account status changed',
+        body: `An account was marked ${status}.`,
+        dedupeKey: `workspace-account-status:${req.params.id}:${randomUUID()}`
+      }
+    ));
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
   res.json({ ok: true, id: req.params.id, status });
 }));
 
 router.delete('/users/:id', asyncRoute(async (req, res) => {
   if (req.params.id === req.session.account.id) throw new HttpError(400, 'You cannot delete your own account.');
   const [membership] = await pool.execute(
-    'SELECT role FROM school_memberships WHERE school_id = ? AND user_id = ? LIMIT 1',
+    `SELECT sm.role, u.name
+       FROM school_memberships sm JOIN users u ON u.id = sm.user_id
+      WHERE sm.school_id = ? AND sm.user_id = ? LIMIT 1`,
     [req.authenticatedUser.schoolId, req.params.id]
   );
   if (!membership.length || membership[0].role === 'admin') throw new HttpError(404, 'User account not found or cannot be removed.');
@@ -374,6 +417,16 @@ router.delete('/users/:id', asyncRoute(async (req, res) => {
     );
     if (!result.affectedRows) throw new HttpError(404, 'User account not found or cannot be deleted.');
     await connection.commit();
+    await notifyWithoutBlocking('account removal', () => notifySchoolAdmins(
+      connection,
+      req.authenticatedUser.schoolId,
+      req.session.account.id,
+      {
+        title: 'A user account was removed',
+        body: `${membership[0].name}'s account was removed from the school.`,
+        dedupeKey: `workspace-account-removed:${req.params.id}:${randomUUID()}`
+      }
+    ));
   } catch (error) {
     await connection.rollback();
     throw error;

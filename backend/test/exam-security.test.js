@@ -3,7 +3,9 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const {
   DEFAULT_SECURITY_SETTINGS,
+  getEffectiveSettings,
   normalizeSettings,
+  saveSettings,
   verifySebConfigRequest
 } = require('../domain/exam-security');
 
@@ -30,6 +32,22 @@ test('normalizes secure exam settings and preserves safe defaults', () => {
 test('rejects invalid violation thresholds and non-boolean flags', () => {
   assert.throws(() => normalizeSettings({ maxViolations: 0 }), /between 1 and 20/);
   assert.throws(() => normalizeSettings({ tabMonitoringEnabled: 'yes' }), /true or false/);
+});
+
+test('uses ordinary whitespace in exam-security SQL statements', async () => {
+  const statements = [];
+  const connection = {
+    async execute(statement) {
+      statements.push(statement);
+      return statement.includes('SELECT * FROM exam_security_settings') ? [[]] : [{ affectedRows: 1 }];
+    }
+  };
+
+  await getEffectiveSettings(connection, 'school-1');
+  await saveSettings(connection, 'school-1', null, DEFAULT_SECURITY_SETTINGS);
+
+  assert.equal(statements.length, 3);
+  assert.ok(statements.every((statement) => !statement.includes(String.fromCharCode(160))));
 });
 
 test('requires an SEB Config Key before Safe Exam Browser can be mandatory', () => {

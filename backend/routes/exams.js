@@ -93,7 +93,7 @@ router.get('/quizzes/:quizId/settings', asyncRoute(async (req, res) => {
   if (account.role === 'student') {
     if (!quiz.class_id || quiz.status === 'draft') throw new HttpError(403, 'You do not have access to this quiz.');
     const [membership] = await pool.execute(
-      "SELECT 1 FROM class_memberships WHERE class_id = ? AND user_id = ? AND member_role = 'student' LIMIT 1",
+      'SELECT 1 FROM class_memberships WHERE class_id = ? AND user_id = ? LIMIT 1',
       [quiz.class_id, account.id]
     );
     if (!membership.length) throw new HttpError(403, 'You do not have access to this quiz.');
@@ -264,8 +264,11 @@ router.post('/attempts/:attemptId/events', requireRole('student'), asyncRoute(as
     );
 
     let autoSubmitted = false;
+    let autoSubmitReason = null;
     let result = null;
-    if (countThisEvent && settings.autoSubmitEnabled && nextCount >= settings.maxViolations) {
+    const fullscreenExitRequiresSubmission = eventType === 'fullscreen_exit';
+    const violationLimitReached = countThisEvent && settings.autoSubmitEnabled && nextCount >= settings.maxViolations;
+    if (fullscreenExitRequiresSubmission || violationLimitReached) {
       const [questionRows] = await connection.execute(
         'SELECT id, question_type, question_data, points FROM quiz_questions WHERE quiz_id = ? ORDER BY position',
         [current.quiz_id]
@@ -295,6 +298,7 @@ router.post('/attempts/:attemptId/events', requireRole('student'), asyncRoute(as
         [current.session_id]
       );
       autoSubmitted = true;
+      autoSubmitReason = fullscreenExitRequiresSubmission ? 'fullscreen_exit' : 'violation_limit';
       result = { attemptId: current.attempt_id, status: 'submitted', score, maximum, manualReviewNeeded };
     }
 
@@ -306,6 +310,7 @@ router.post('/attempts/:attemptId/events', requireRole('student'), asyncRoute(as
       warningLevel: countThisEvent ? (nextCount >= settings.maxViolations ? 3 : nextCount >= 2 ? 2 : 1) : 0,
       warningMessage: settings.warningMessage,
       autoSubmitted,
+      autoSubmitReason,
       result
     };
   } catch (error) {

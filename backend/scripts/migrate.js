@@ -52,11 +52,13 @@ async function migrate() {
     for (const statement of statements) await db.query(statement);
 
     await ensureColumn(db, 'users', 'session_version', 'BIGINT UNSIGNED NOT NULL DEFAULT 0');
+    await ensureColumn(db, 'users', 'avatar_data', 'MEDIUMTEXT NULL');
     await ensureColumn(db, 'classes', 'school_id', 'CHAR(36) NULL');
     await ensureColumn(db, 'classes', 'grade_level', 'VARCHAR(40) NULL');
-    await db.query('ALTER TABLE classes MODIFY subject VARCHAR(120) NULL');
+    await ensureIndex(db, 'classes', 'idx_classes_school_status', 'INDEX `idx_classes_school_status` (`school_id`, `status`)');
     await ensureColumn(db, 'quizzes', 'school_id', 'CHAR(36) NULL');
     await ensureColumn(db, 'quizzes', 'class_subject_id', 'CHAR(36) NULL');
+    await ensureIndex(db, 'quizzes', 'idx_quizzes_school_status', 'INDEX `idx_quizzes_school_status` (`school_id`, `status`)');
     await ensureIndex(db, 'quizzes', 'idx_quizzes_class_subject', 'INDEX `idx_quizzes_class_subject` (`class_subject_id`)');
     await ensureConstraint(db, 'quizzes', 'fk_quizzes_class_subject', 'FOREIGN KEY (class_subject_id) REFERENCES class_subjects(id) ON DELETE SET NULL');
     await db.query("ALTER TABLE quiz_questions MODIFY question_type ENUM('multiple_choice', 'multiple_select', 'true_false', 'fill_blank', 'short_answer', 'matching', 'essay', 'ordering', 'image_based', 'audio_based') NOT NULL");
@@ -65,6 +67,7 @@ async function migrate() {
     await ensureColumn(db, 'exam_sessions', 'submitted_at', 'DATETIME NULL');
     await ensureColumn(db, 'exam_sessions', 'status', "ENUM('in_progress', 'submitted', 'expired', 'auto_submitted') NOT NULL DEFAULT 'in_progress'");
     await db.query("ALTER TABLE exam_sessions MODIFY status ENUM('in_progress', 'submitted', 'expired', 'auto_submitted') NOT NULL DEFAULT 'in_progress'");
+    await ensureIndex(db, 'quiz_attempts', 'idx_attempt_status_started', 'INDEX `idx_attempt_status_started` (`status`, `started_at`)');
     await db.execute(`UPDATE exam_sessions es JOIN quizzes q ON q.id = es.quiz_id
                           SET es.duration_minutes = q.duration_minutes
                         WHERE es.duration_minutes IS NULL`);
@@ -186,6 +189,14 @@ async function migrate() {
     );
     await db.query('ALTER TABLE announcements MODIFY school_id CHAR(36) NOT NULL');
     await ensureConstraint(db, 'announcements', 'fk_announcement_school', 'FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE');
+    await db.execute(
+      `INSERT IGNORE INTO user_notifications
+         (id, school_id, user_id, type, title, body, dedupe_key, read_at, created_at)
+       SELECT UUID(), a.school_id, sm.user_id, 'announcement', a.title, LEFT(a.body, 500),
+              CONCAT('announcement:', a.id), a.created_at, a.created_at
+         FROM announcements a
+         JOIN school_memberships sm ON sm.school_id = a.school_id AND sm.status = 'active'`
+    );
     console.log(`Database "${database}" is ready.`);
   } finally {
     await db.end();

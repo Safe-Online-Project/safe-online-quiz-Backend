@@ -31,6 +31,7 @@ test('allows an assigned teacher to autosave a draft quiz', async (t) => {
       }]];
     }
     if (sql.includes('FROM class_subject_teachers cst')) return [[{ 1: 1 }]];
+    if (sql.includes('SELECT user_id') && sql.includes('school_memberships')) return [[]];
     throw new Error(`Unexpected pool query in quiz-draft-permissions test: ${sql}`);
   };
   const connection = {
